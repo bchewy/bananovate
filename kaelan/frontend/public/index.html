@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ROOMTHINK - 3D Pipeline Test</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+      overflow: hidden;
+      background: #1a1a1a;
+      color: #ffffff;
+    }
+
+    #canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+
+    #ui {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      padding: 20px;
+      pointer-events: none;
+    }
+
+    #ui > * {
+      pointer-events: auto;
+    }
+
+    .panel {
+      background: rgba(0, 0, 0, 0.85);
+      backdrop-filter: blur(10px);
+      border-radius: 12px;
+      padding: 20px;
+      margin-bottom: 16px;
+      max-width: 400px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+
+    h1 {
+      font-size: 24px;
+      font-weight: 600;
+      margin-bottom: 8px;
+      color: #ffffff;
+    }
+
+    .subtitle {
+      font-size: 14px;
+      color: #999;
+      margin-bottom: 16px;
+    }
+
+    button {
+      background: #4a90e2;
+      color: white;
+      border: none;
+      padding: 12px 24px;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.2s;
+      width: 100%;
+      margin-bottom: 8px;
+    }
+
+    button:hover {
+      background: #357abd;
+      transform: translateY(-1px);
+    }
+
+    button:active {
+      transform: translateY(0);
+    }
+
+    button.secondary {
+      background: rgba(255, 255, 255, 0.1);
+    }
+
+    button.secondary:hover {
+      background: rgba(255, 255, 255, 0.15);
+    }
+
+    .status {
+      background: rgba(74, 144, 226, 0.2);
+      border: 1px solid rgba(74, 144, 226, 0.3);
+      border-radius: 8px;
+      padding: 12px;
+      font-size: 13px;
+      color: #4a90e2;
+      margin-top: 12px;
+    }
+
+    .status.error {
+      background: rgba(226, 74, 74, 0.2);
+      border-color: rgba(226, 74, 74, 0.3);
+      color: #e24a4a;
+    }
+
+    .status.success {
+      background: rgba(74, 226, 74, 0.2);
+      border-color: rgba(74, 226, 74, 0.3);
+      color: #4ae24a;
+    }
+
+    .info {
+      font-size: 13px;
+      line-height: 1.6;
+      color: #ccc;
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+    }
+
+    .info strong {
+      color: #ffffff;
+    }
+
+    #controls {
+      position: absolute;
+      bottom: 20px;
+      right: 20px;
+      text-align: right;
+    }
+
+    .control-hint {
+      background: rgba(0, 0, 0, 0.85);
+      backdrop-filter: blur(10px);
+      border-radius: 8px;
+      padding: 12px 16px;
+      font-size: 12px;
+      color: #999;
+      margin-bottom: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+
+    .loading {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      text-align: center;
+      display: none;
+    }
+
+    .loading.active {
+      display: block;
+    }
+
+    .spinner {
+      width: 50px;
+      height: 50px;
+      border: 3px solid rgba(255, 255, 255, 0.1);
+      border-top-color: #4a90e2;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+      margin: 0 auto 16px;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+
+  <div id="ui">
+    <div class="panel">
+      <h1>ROOMTHINK 3D Pipeline</h1>
+      <div class="subtitle">Test Environment - EPIC 3</div>
+
+      <select id="sceneSelector" style="width: 100%; padding: 12px; margin-bottom: 8px; border-radius: 8px; background: rgba(255,255,255,0.1); color: white; border: 1px solid rgba(255,255,255,0.2); font-size: 14px; cursor: pointer;">
+        <optgroup label="Room Scenes">
+          <option value="compact_modern">Compact Modern</option>
+          <option value="luxury_classic">Luxury Classic (Chesterfield)</option>
+          <option value="industrial_loft">Industrial Loft</option>
+          <option value="japandi_minimal">Japandi Minimal</option>
+          <option value="family_room">Family Room (L-Sofa)</option>
+          <option value="material_showcase">Material Showcase</option>
+          <option value="sofa_showroom">Sofa Showroom (All 4)</option>
+        </optgroup>
+        <optgroup label="🔧 Test Scenes">
+          <option value="test_all_sofas">TEST: All Sofas (4 models)</option>
+          <option value="test_all_tables">TEST: All Tables (6 models)</option>
+          <option value="test_all_accessories">TEST: All Accessories (8 models)</option>
+          <option value="test_single_row">TEST: Single Row (6 items)</option>
+          <option value="test_rotation_grid">TEST: Rotation Check</option>
+        </optgroup>
+      </select>
+
+      <button id="btnRenderExample">Render Selected Scene</button>
+      <button id="btnClearScene" class="secondary">Clear Scene</button>
+      <button id="btnToggleInfo" class="secondary">Toggle Info</button>
+
+      <div id="status" class="status" style="display: none;">
+        Ready to render
+      </div>
+
+      <div id="info" class="info" style="display: none;">
+        <strong>Scene Info:</strong><br>
+        Room: <span id="roomSize">-</span><br>
+        Objects: <span id="objectCount">-</span><br>
+        Performance: <span id="perfCost">-</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="controls">
+    <div class="control-hint">
+      🖱️ Drag to rotate<br>
+      🔍 Scroll to zoom<br>
+      👆 Right-click to pan
+    </div>
+  </div>
+
+  <div id="loading" class="loading">
+    <div class="spinner"></div>
+    <div>Loading scene...</div>
+  </div>
+
+  <script type="module">
+    import { RoomRenderer } from '../src/renderer.js';
+    import { EXAMPLE_SCENE, validateSceneGraph } from '../../scene/schema.js';
+    import { assetResolver } from '../src/assetResolver.js';
+    import { ALL_SCENES, getScene } from '../../scene/testScenes.js';
+
+    // Initialize
+    const canvas = document.getElementById('canvas');
+    const statusEl = document.getElementById('status');
+    const infoEl = document.getElementById('info');
+    const loadingEl = document.getElementById('loading');
+
+    let renderer = null;
+
+    function showStatus(message, type = 'info') {
+      statusEl.textContent = message;
+      statusEl.className = `status ${type}`;
+      statusEl.style.display = 'block';
+    }
+
+    function showLoading(show) {
+      loadingEl.classList.toggle('active', show);
+    }
+
+    function updateInfo(sceneGraph) {
+      const { room, objects } = sceneGraph;
+      document.getElementById('roomSize').textContent =
+        `${room.width}m × ${room.depth}m × ${room.height}m`;
+      document.getElementById('objectCount').textContent = objects.length;
+
+      const perfCost = assetResolver.calculatePerformanceCost(sceneGraph);
+      document.getElementById('perfCost').textContent =
+        `${perfCost.cost}/${perfCost.budget} (${perfCost.percentage.toFixed(0)}%)`;
+
+      infoEl.style.display = 'block';
+    }
+
+    async function renderExampleScene() {
+      try {
+        showStatus('Validating scene graph...', 'info');
+        showLoading(true);
+
+        // Get selected scene
+        const sceneSelector = document.getElementById('sceneSelector');
+        const selectedSceneName = sceneSelector.value;
+        const sceneGraph = getScene(selectedSceneName);
+
+        console.log(`Rendering scene: ${selectedSceneName}`, sceneGraph);
+
+        // Validate scene graph
+        const validation = validateSceneGraph(sceneGraph);
+        if (!validation.valid) {
+          throw new Error('Invalid scene graph: ' + validation.errors.join(', '));
+        }
+
+        // Validate asset availability
+        const assetValidation = assetResolver.validateScene(sceneGraph);
+        if (!assetValidation.valid) {
+          console.warn('Some assets are missing:', assetValidation.issues);
+          showStatus('Warning: Some assets missing, will use placeholders', 'info');
+        }
+
+        // Render scene
+        showStatus(`Rendering ${selectedSceneName.replace('_', ' ')}...`, 'info');
+        await renderer.renderScene(sceneGraph);
+
+        showStatus(`${selectedSceneName.replace('_', ' ')} rendered successfully! ✓`, 'success');
+        updateInfo(sceneGraph);
+
+      } catch (error) {
+        console.error('Render error:', error);
+        showStatus('Error: ' + error.message, 'error');
+      } finally {
+        showLoading(false);
+      }
+    }
+
+    function clearScene() {
+      renderer.clearScene();
+      showStatus('Scene cleared', 'info');
+      infoEl.style.display = 'none';
+    }
+
+    function toggleInfo() {
+      const isVisible = infoEl.style.display !== 'none';
+      infoEl.style.display = isVisible ? 'none' : 'block';
+    }
+
+    // Initialize renderer
+    try {
+      renderer = new RoomRenderer(canvas);
+      showStatus('Renderer initialized. Ready to render.', 'success');
+    } catch (error) {
+      console.error('Initialization error:', error);
+      showStatus('Failed to initialize renderer: ' + error.message, 'error');
+    }
+
+    // Event listeners
+    document.getElementById('btnRenderExample').addEventListener('click', renderExampleScene);
+    document.getElementById('btnClearScene').addEventListener('click', clearScene);
+    document.getElementById('btnToggleInfo').addEventListener('click', toggleInfo);
+
+    // Log example scene for debugging
+    console.log('Example Scene Graph:', JSON.stringify(EXAMPLE_SCENE, null, 2));
+    console.log('Available variants:', {
+      sofa: assetResolver.getVariants('sofa'),
+      tv_console: assetResolver.getVariants('tv_console'),
+      coffee_table: assetResolver.getVariants('coffee_table')
+    });
+  </script>
+</body>
+</html>

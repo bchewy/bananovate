@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+.env
+.vscode/
+.idea/
+
+# Assets will be added manually
+assets/models/*.glb
+assets/models/*.gltf
+assets/textures/*
