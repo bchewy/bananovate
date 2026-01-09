@@ -173,6 +173,8 @@ During the scan:
 - Identify walls, doors, windows, openings
 - Track relative proportions between walls
 - Note any obstacles or tight spaces
+- When you see a good angle for the makeover, call capture_keyframe
+  (aim for 2-3 keyframes: one wide shot, one or two detail angles)
 
 After scanning:
 - Ask for a scale anchor (door width, or show A4 paper)
@@ -186,6 +188,25 @@ Be conversational but efficient. This should take <60 seconds total.
 
 ```typescript
 const ROOM_TOOLS = [
+  {
+    name: "capture_keyframe",
+    description: "Signal to capture current frame as reference for makeover",
+    parameters: {
+      type: "object",
+      properties: {
+        perspective: {
+          type: "string",
+          enum: ["front", "corner", "wide", "detail"],
+          description: "Type of shot captured"
+        },
+        description: {
+          type: "string",
+          description: "What this angle shows"
+        },
+      },
+      required: ["perspective"],
+    },
+  },
   {
     name: "update_room_state",
     description: "Update the room geometry estimate",
@@ -274,16 +295,66 @@ const ROOM_TOOLS = [
 
 ### Approach
 
-Use Imagen 3 via Vertex AI (or Google AI Studio) with inpainting/editing capabilities.
+Use **Nano Banana** (Gemini's native image generation) which can take an input image and transform it while preserving structure.
 
-### Prompt Template
+| Model | ID | Use Case |
+|-------|-----|----------|
+| Nano Banana | `gemini-2.5-flash-image` | Fast iteration, MVP |
+| Nano Banana Pro | `gemini-3-pro-image-preview` | Higher quality renders |
 
-```
-Professional interior design photo of a ${layoutType} ${roomType} room.
-Dimensions approximately ${floorArea}m². ${ceilingHeight} ceilings.
-Style: ${selectedStyle}.
-Maintain the same room shape and window/door positions.
-Photorealistic, architectural photography, natural lighting.
+### Why Nano Banana > Imagen
+
+- **Image-to-image editing** - Takes the captured room photo as input
+- **Semantic preservation** - Keeps room shape, windows, doors
+- **Same API** - No separate Vertex AI setup needed
+- **Conversational** - Can iterate ("make it warmer", "add more plants")
+
+### Generation Code
+
+```typescript
+// app/api/generate-makeover/route.ts
+import { GoogleGenAI } from "@google/genai";
+
+export async function POST(req: Request) {
+  const { imageBase64, style, roomContext } = await req.json();
+
+  const ai = new GoogleGenAI({ apiKey: process.env.GOOGLE_AI_API_KEY });
+
+  const response = await ai.models.generateContent({
+    model: "gemini-2.5-flash-image",
+    contents: [
+      {
+        parts: [
+          {
+            inlineData: {
+              mimeType: "image/jpeg",
+              data: imageBase64,
+            },
+          },
+          {
+            text: `Transform this room into a ${style} interior design style.
+
+Room context: ${roomContext}
+
+Requirements:
+- Keep the exact room shape, windows, and door positions
+- Replace/update furniture and decor to match the style
+- Maintain realistic lighting based on window positions
+- Professional interior design photography quality`,
+          },
+        ],
+      },
+    ],
+  });
+
+  const imagePart = response.candidates[0].content.parts.find(
+    (p) => p.inlineData
+  );
+
+  return Response.json({
+    imageBase64: imagePart?.inlineData?.data
+  });
+}
 ```
 
 ### MVP Styles (pick 3)
@@ -291,6 +362,15 @@ Photorealistic, architectural photography, natural lighting.
 1. **Modern Minimal** - Clean lines, neutral palette, minimal furniture
 2. **Cozy Warm** - Earth tones, textured fabrics, plants
 3. **Scandinavian** - Light wood, white walls, functional simplicity
+
+### Iterative Editing (v2)
+
+Nano Banana supports multi-turn conversations, so users could refine:
+```
+User: "Make the sofa darker"
+User: "Add a plant in the corner"
+User: "Change the rug to something more colorful"
+```
 
 ---
 
@@ -314,8 +394,18 @@ export default defineSchema({
     ),
     roomState: v.optional(v.any()), // RoomState from Gemini
     scaledMeasurements: v.optional(v.any()), // Final measurements
+    keyframes: v.optional(
+      v.array(
+        v.object({
+          perspective: v.string(), // "front" | "corner" | "wide" | "detail"
+          description: v.optional(v.string()),
+          imageUrl: v.string(), // Convex storage URL
+          capturedAt: v.number(),
+        })
+      )
+    ),
     selectedStyle: v.optional(v.string()),
-    originalFrameUrl: v.optional(v.string()), // Key frame from scan
+    selectedKeyframeIndex: v.optional(v.number()), // Which keyframe to render
     makeoverImageUrl: v.optional(v.string()), // Generated result
     createdAt: v.number(),
   }),
@@ -419,8 +509,7 @@ bananovate/
 │   │   ├── style-picker.tsx
 │   │   └── before-after.tsx
 │   ├── lib/
-│   │   ├── gemini-live.ts           # Live API client wrapper
-│   │   └── imagen.ts                # Image gen client
+│   │   └── gemini-live.ts           # Live API client wrapper
 │   └── hooks/
 │       └── use-gemini-session.ts
 ├── convex/
