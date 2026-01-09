@@ -2,10 +2,43 @@ import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
 export default defineSchema({
-  // Define your tables here
-  // Example:
-  // tasks: defineTable({
-  //   text: v.string(),
-  //   isCompleted: v.boolean(),
-  // }),
+  sessions: defineTable({
+    status: v.union(
+      v.literal("scanning"),
+      v.literal("anchor_pending"),
+      v.literal("measured"),
+      v.literal("generating"),
+      v.literal("complete")
+    ),
+    roomState: v.optional(v.any()),
+    scaledMeasurements: v.optional(v.any()),
+    keyframes: v.optional(
+      v.array(
+        v.object({
+          perspective: v.string(),
+          description: v.optional(v.string()),
+          imageData: v.string(),
+          capturedAt: v.number(),
+        })
+      )
+    ),
+    selectedStyle: v.optional(v.string()),
+    selectedKeyframeIndex: v.optional(v.number()),
+    makeoverImageData: v.optional(v.string()),
+    makeoverImages: v.optional(
+      v.array(
+        v.object({
+          keyframeIndex: v.number(),
+          imageData: v.string(),
+        })
+      )
+    ),
+    generationProgress: v.optional(
+      v.object({
+        total: v.number(),
+        completed: v.number(),
+      })
+    ),
+    createdAt: v.number(),
+  }),
 });

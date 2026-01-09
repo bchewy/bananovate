@@ -14,8 +14,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Bananovate",
-  description: "Built with Next.js and Convex",
+  title: "RoomThink",
+  description: "Measure your room with AI and visualize makeovers",
 };
 
 export default function RootLayout({
