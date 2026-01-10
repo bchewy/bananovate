@@ -224,20 +224,13 @@ export function Room3DViewer({
     scene: THREE.Scene,
     roomSpec: SceneGraph["room"]
   ): void {
-    const { width, depth, height } = roomSpec;
+    const { width, depth, height, floorPolygon } = roomSpec;
 
-    const floorGeometry = new THREE.PlaneGeometry(width, depth);
     const floorMaterial = new THREE.MeshStandardMaterial({
       color: 0xe8e4d9,
       roughness: 0.8,
       metalness: 0.0,
     });
-    const floor = new THREE.Mesh(floorGeometry, floorMaterial);
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.y = 0;
-    floor.receiveShadow = true;
-    floor.userData.isRoomObject = true;
-    scene.add(floor);
 
     const wallMaterial = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -246,34 +239,88 @@ export function Room3DViewer({
       side: THREE.DoubleSide,
     });
 
-    const backWall = new THREE.Mesh(
-      new THREE.PlaneGeometry(width, height),
-      wallMaterial
-    );
-    backWall.position.set(0, height / 2, -depth / 2);
-    backWall.receiveShadow = true;
-    backWall.userData.isRoomObject = true;
-    scene.add(backWall);
+    if (floorPolygon && floorPolygon.length >= 3) {
+      const shape = new THREE.Shape();
+      shape.moveTo(floorPolygon[0].x, floorPolygon[0].z);
+      for (let i = 1; i < floorPolygon.length; i++) {
+        shape.lineTo(floorPolygon[i].x, floorPolygon[i].z);
+      }
+      shape.closePath();
 
-    const leftWall = new THREE.Mesh(
-      new THREE.PlaneGeometry(depth, height),
-      wallMaterial
-    );
-    leftWall.position.set(-width / 2, height / 2, 0);
-    leftWall.rotation.y = Math.PI / 2;
-    leftWall.receiveShadow = true;
-    leftWall.userData.isRoomObject = true;
-    scene.add(leftWall);
+      const floorGeometry = new THREE.ShapeGeometry(shape);
+      const floor = new THREE.Mesh(floorGeometry, floorMaterial);
+      floor.rotation.x = -Math.PI / 2;
+      floor.position.y = 0;
+      floor.receiveShadow = true;
+      floor.userData.isRoomObject = true;
+      scene.add(floor);
 
-    const rightWall = new THREE.Mesh(
-      new THREE.PlaneGeometry(depth, height),
-      wallMaterial
-    );
-    rightWall.position.set(width / 2, height / 2, 0);
-    rightWall.rotation.y = -Math.PI / 2;
-    rightWall.receiveShadow = true;
-    rightWall.userData.isRoomObject = true;
-    scene.add(rightWall);
+      for (let i = 0; i < floorPolygon.length; i++) {
+        const p1 = floorPolygon[i];
+        const p2 = floorPolygon[(i + 1) % floorPolygon.length];
+
+        const dx = p2.x - p1.x;
+        const dz = p2.z - p1.z;
+        const wallLength = Math.sqrt(dx * dx + dz * dz);
+        if (wallLength < 0.1) continue;
+
+        const vertices = new Float32Array([
+          p1.x, 0, p1.z,
+          p2.x, 0, p2.z,
+          p2.x, height, p2.z,
+          p1.x, height, p1.z,
+        ]);
+
+        const indices = new Uint16Array([0, 1, 2, 0, 2, 3]);
+
+        const wallGeometry = new THREE.BufferGeometry();
+        wallGeometry.setAttribute("position", new THREE.BufferAttribute(vertices, 3));
+        wallGeometry.setIndex(new THREE.BufferAttribute(indices, 1));
+        wallGeometry.computeVertexNormals();
+
+        const wall = new THREE.Mesh(wallGeometry, wallMaterial);
+        wall.receiveShadow = true;
+        wall.userData.isRoomObject = true;
+        scene.add(wall);
+      }
+    } else {
+      const floorGeometry = new THREE.PlaneGeometry(width, depth);
+      const floor = new THREE.Mesh(floorGeometry, floorMaterial);
+      floor.rotation.x = -Math.PI / 2;
+      floor.position.y = 0;
+      floor.receiveShadow = true;
+      floor.userData.isRoomObject = true;
+      scene.add(floor);
+
+      const backWall = new THREE.Mesh(
+        new THREE.PlaneGeometry(width, height),
+        wallMaterial
+      );
+      backWall.position.set(0, height / 2, -depth / 2);
+      backWall.receiveShadow = true;
+      backWall.userData.isRoomObject = true;
+      scene.add(backWall);
+
+      const leftWall = new THREE.Mesh(
+        new THREE.PlaneGeometry(depth, height),
+        wallMaterial
+      );
+      leftWall.position.set(-width / 2, height / 2, 0);
+      leftWall.rotation.y = Math.PI / 2;
+      leftWall.receiveShadow = true;
+      leftWall.userData.isRoomObject = true;
+      scene.add(leftWall);
+
+      const rightWall = new THREE.Mesh(
+        new THREE.PlaneGeometry(depth, height),
+        wallMaterial
+      );
+      rightWall.position.set(width / 2, height / 2, 0);
+      rightWall.rotation.y = -Math.PI / 2;
+      rightWall.receiveShadow = true;
+      rightWall.userData.isRoomObject = true;
+      scene.add(rightWall);
+    }
   }
 
   async function placeFurniture(

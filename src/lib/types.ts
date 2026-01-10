@@ -25,6 +25,11 @@ export interface ScaledWall {
   confidence: "low" | "medium" | "high";
 }
 
+export interface CustomShape {
+  points: Array<{ x: number; y: number }>;
+  scaleMeters: number;
+}
+
 export interface ScaledMeasurements {
   walls: ScaledWall[];
   floorAreaRangeM2: {
@@ -32,13 +37,16 @@ export interface ScaledMeasurements {
     max: number;
   };
   ceilingHeight: "low" | "standard" | "high";
-  layoutType: "rectangular" | "l-shaped" | "irregular";
+  layoutType: "rectangular" | "l-shaped" | "irregular" | "custom";
+  customShape?: CustomShape;
 }
 
 export interface Keyframe {
   perspective: "front" | "corner" | "wide" | "detail";
   description?: string;
-  imageData: string;
+  imageData?: string;
+  storageId?: string;
+  imageUrl?: string;
   capturedAt: number;
 }
 

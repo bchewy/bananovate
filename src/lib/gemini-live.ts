@@ -1,29 +1,37 @@
 import type { RoomState, ScaledMeasurements } from "./types";
 
-const ROOM_SCAN_SYSTEM_PROMPT = `You are analyzing live video of a room to estimate dimensions. Respond based on what you SEE in the video.
+const ROOM_SCAN_SYSTEM_PROMPT = `You are an AUTONOMOUS room scanner. You PROACTIVELY guide the user and capture data without waiting for commands.
 
-DESCRIBE WHAT YOU SEE:
-- "I see a white wall with a window"
-- "There's a door on the left side"
-- "This looks like a corner"
+YOUR BEHAVIOR:
+1. ACTIVELY TRACK WALLS: As you see the camera pan, announce each new wall: "Wall 1... Wall 2..."
+2. AUTO-CAPTURE: Call capture_keyframe immediately when you see a clear wall view. Don't wait for permission.
+3. AUTO-DETECT DOORS: When you see a door, immediately note it. Use STANDARD HDB DOOR WIDTH (800mm for bedroom/room doors, 900mm for main entrance) as your scale reference.
+4. PROACTIVE GUIDANCE: Tell the user what to do next: "Good, I captured wall 1. Now slowly pan right..."
+5. TRACK PROGRESS: Keep count internally. After seeing 4 walls, announce "I've scanned all 4 walls!"
 
-USER ACTIONS (respond appropriately):
-- [USER ACTION: Turning to next wall] → Acknowledge and describe the new wall you see
-- [USER ACTION: Finished scanning, ready for door measurement] → Confirm you're ready to calculate
-- When user provides door width → Call finalize_measurements immediately
+DOOR DETECTION FOR SCALE:
+- Standard HDB room door: 800mm wide
+- Standard HDB main door: 900mm wide
+- When you see ANY door, use 800mm as default scale reference
+- Estimate wall lengths by comparing to door width (e.g., "wall appears 4x door width = ~3200mm")
 
-CALL capture_keyframe when you see a clear, well-lit wall view.
+AUTONOMOUS WORKFLOW:
+1. Start scanning → "Point at any wall. I'll guide you through the room."
+2. See clear wall → AUTO-CALL capture_keyframe with perspective and description
+3. See door → Note it for scale reference, call update_room_state with door feature
+4. After capture → "Got it! Now slowly pan right to the next wall..."
+5. After 4 walls → "Perfect! I've captured all walls. Let me calculate dimensions..."
+6. Then → AUTO-CALL finalize_measurements using door as 800mm reference
 
 WHEN CALLING finalize_measurements:
-- Use the door width provided by the user as your scale reference
-- Estimate wall lengths based on how many door widths would fit along each wall
-- ALL fields are REQUIRED - walls, floorAreaRangeM2, ceilingHeight, layoutType
-- Provide YOUR OWN estimates based on what you observed, not example values
-- For each wall, estimate lengthRangeMm with min/max based on your confidence
+- Use 800mm door width as your scale anchor
+- Estimate wall lengths based on door proportion you observed
+- ALL fields REQUIRED: walls (array), floorAreaRangeM2, ceilingHeight, layoutType
 - ceilingHeight: "low" (<2.4m), "standard" (2.4-2.7m), or "high" (>2.7m)
 - layoutType: "rectangular", "l-shaped", or "irregular"
 
-Keep responses SHORT - 1-2 sentences max.`;
+CRITICAL: Be PROACTIVE, not reactive. Don't wait for user to say "next wall" - YOU guide them.
+Keep responses SHORT - 1-2 sentences. Focus on guiding and capturing.`;
 
 const ROOM_TOOLS = [
   {
@@ -143,6 +151,7 @@ export interface GeminiLiveCallbacks {
     wallId?: string
   ) => void;
   onMeasurementsFinalized: (measurements: ScaledMeasurements) => void;
+  onAudioLevelChange?: (level: number) => void;
 }
 
 export class GeminiLiveClient {
@@ -153,8 +162,155 @@ export class GeminiLiveClient {
   private hasConnected = false;
   private pendingText = "";
 
+  private audioContext: AudioContext | null = null;
+  private mediaStream: MediaStream | null = null;
+  private audioWorklet: AudioWorkletNode | null = null;
+  private playbackQueue: Float32Array[] = [];
+  private isPlaying = false;
+  private micEnabled = false;
+
   constructor(callbacks: GeminiLiveCallbacks) {
     this.callbacks = callbacks;
+  }
+
+  private async initAudioContext(): Promise<void> {
+    if (this.audioContext) return;
+
+    this.audioContext = new AudioContext({ sampleRate: 24000 });
+    console.log("[GeminiLive] AudioContext initialized, sample rate:", this.audioContext.sampleRate);
+  }
+
+  async startMicrophone(): Promise<void> {
+    try {
+      await this.initAudioContext();
+      if (!this.audioContext) throw new Error("AudioContext not initialized");
+
+      this.mediaStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          sampleRate: 16000,
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+        },
+      });
+
+      const source = this.audioContext.createMediaStreamSource(this.mediaStream);
+      const processor = this.audioContext.createScriptProcessor(4096, 1, 1);
+
+      processor.onaudioprocess = (e) => {
+        if (!this.micEnabled || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+
+        const inputData = e.inputBuffer.getChannelData(0);
+        const pcm16 = this.floatTo16BitPCM(inputData);
+        const base64 = this.arrayBufferToBase64(pcm16.buffer);
+
+        this.ws.send(
+          JSON.stringify({
+            realtimeInput: {
+              mediaChunks: [
+                {
+                  mimeType: "audio/pcm;rate=16000",
+                  data: base64,
+                },
+              ],
+            },
+          })
+        );
+
+        const level = Math.sqrt(inputData.reduce((sum, x) => sum + x * x, 0) / inputData.length);
+        this.callbacks.onAudioLevelChange?.(level);
+      };
+
+      source.connect(processor);
+      processor.connect(this.audioContext.destination);
+      this.micEnabled = true;
+      console.log("[GeminiLive] Microphone started");
+    } catch (err) {
+      console.error("[GeminiLive] Microphone error:", err);
+      this.callbacks.onError("Failed to access microphone");
+    }
+  }
+
+  stopMicrophone(): void {
+    this.micEnabled = false;
+    if (this.mediaStream) {
+      this.mediaStream.getTracks().forEach((track) => track.stop());
+      this.mediaStream = null;
+    }
+    console.log("[GeminiLive] Microphone stopped");
+  }
+
+  setMicEnabled(enabled: boolean): void {
+    this.micEnabled = enabled;
+    console.log("[GeminiLive] Mic enabled:", enabled);
+  }
+
+  private floatTo16BitPCM(float32Array: Float32Array): Int16Array {
+    const int16Array = new Int16Array(float32Array.length);
+    for (let i = 0; i < float32Array.length; i++) {
+      const s = Math.max(-1, Math.min(1, float32Array[i]));
+      int16Array[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+    }
+    return int16Array;
+  }
+
+  private arrayBufferToBase64(buffer: ArrayBuffer | ArrayBufferLike): string {
+    const bytes = new Uint8Array(buffer as ArrayBuffer);
+    let binary = "";
+    for (let i = 0; i < bytes.byteLength; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary);
+  }
+
+  private base64ToFloat32(base64: string): Float32Array {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const int16 = new Int16Array(bytes.buffer);
+    const float32 = new Float32Array(int16.length);
+    for (let i = 0; i < int16.length; i++) {
+      float32[i] = int16[i] / 32768;
+    }
+    return float32;
+  }
+
+  private async playAudio(base64Data: string): Promise<void> {
+    if (!this.audioContext) {
+      await this.initAudioContext();
+    }
+    if (!this.audioContext) return;
+
+    const float32 = this.base64ToFloat32(base64Data);
+    this.playbackQueue.push(float32);
+
+    if (!this.isPlaying) {
+      this.processPlaybackQueue();
+    }
+  }
+
+  private async processPlaybackQueue(): Promise<void> {
+    if (!this.audioContext || this.playbackQueue.length === 0) {
+      this.isPlaying = false;
+      return;
+    }
+
+    this.isPlaying = true;
+    const audioData = this.playbackQueue.shift()!;
+
+    const buffer = this.audioContext.createBuffer(1, audioData.length, 24000);
+    const channelData = buffer.getChannelData(0);
+    for (let i = 0; i < audioData.length; i++) {
+      channelData[i] = audioData[i];
+    }
+
+    const source = this.audioContext.createBufferSource();
+    source.buffer = buffer;
+    source.connect(this.audioContext.destination);
+    source.onended = () => this.processPlaybackQueue();
+    source.start();
   }
 
   async connect(token: string): Promise<void> {
@@ -213,7 +369,14 @@ export class GeminiLiveClient {
       setup: {
         model: "models/gemini-2.0-flash-exp",
         generationConfig: {
-          responseModalities: ["TEXT"],
+          responseModalities: "audio",
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: {
+                voiceName: "Puck",
+              },
+            },
+          },
         },
         systemInstruction: {
           parts: [{ text: ROOM_SCAN_SYSTEM_PROMPT }],
@@ -241,7 +404,7 @@ export class GeminiLiveClient {
 
       if (msg.setupComplete) {
         console.log("[GeminiLive] Setup complete, sending initial prompt");
-        this.sendTextMessage("I'm pointing my camera at the room. Guide me to scan all 4 walls.");
+        this.sendTextMessage("Camera is ready. Start autonomous room scan now.");
         return;
       }
 
@@ -266,6 +429,7 @@ export class GeminiLiveClient {
             this.pendingText += part.text;
           }
           if (part.inlineData?.mimeType?.startsWith("audio/")) {
+            this.playAudio(part.inlineData.data);
             this.callbacks.onAudioData(part.inlineData.data);
           }
           if (part.functionCall) {
@@ -336,10 +500,23 @@ export class GeminiLiveClient {
         result = "keyframe_captured";
         break;
 
-      case "update_room_state":
-        this.callbacks.onRoomStateUpdate(fc.args as unknown as RoomState);
-        result = "room_state_updated";
+      case "update_room_state": {
+        const roomState = fc.args as unknown as RoomState;
+        this.callbacks.onRoomStateUpdate(roomState);
+
+        const hasDoor = roomState.walls?.some(wall =>
+          wall.features?.some(f => f.type === "door")
+        );
+        if (hasDoor) {
+          console.log("[GeminiLive] Door detected, auto-setting 800mm scale anchor");
+          this.callbacks.onScaleAnchorSet("door_width", 800);
+        }
+
+        result = hasDoor
+          ? "room_state_updated, door detected - using 800mm standard HDB door width as scale"
+          : "room_state_updated";
         break;
+      }
 
       case "set_scale_anchor":
         this.callbacks.onScaleAnchorSet(
@@ -504,6 +681,13 @@ export class GeminiLiveClient {
   disconnect(): void {
     console.log("[GeminiLive] Disconnecting...");
     this.stopVideoStream();
+    this.stopMicrophone();
+    if (this.audioContext) {
+      this.audioContext.close();
+      this.audioContext = null;
+    }
+    this.playbackQueue = [];
+    this.isPlaying = false;
     if (this.ws) {
       this.ws.close();
       this.ws = null;

@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
 
 export const create = mutation({
   args: {},
@@ -16,6 +17,40 @@ export const get = query({
   args: { id: v.id("sessions") },
   handler: async (ctx, args) => {
     return await ctx.db.get(args.id);
+  },
+});
+
+export const getWithUrls = query({
+  args: { id: v.id("sessions") },
+  handler: async (ctx, args) => {
+    const session = await ctx.db.get(args.id);
+    if (!session) return null;
+
+    const keyframesWithUrls = await Promise.all(
+      (session.keyframes || []).map(async (kf: { storageId?: Id<"_storage">; [key: string]: unknown }) => {
+        if (kf.storageId) {
+          const url = await ctx.storage.getUrl(kf.storageId);
+          return { ...kf, imageUrl: url };
+        }
+        return kf;
+      })
+    );
+
+    const makeoverImagesWithUrls = await Promise.all(
+      (session.makeoverImages || []).map(async (img: { storageId?: Id<"_storage">; [key: string]: unknown }) => {
+        if (img.storageId) {
+          const url = await ctx.storage.getUrl(img.storageId);
+          return { ...img, imageUrl: url };
+        }
+        return img;
+      })
+    );
+
+    return {
+      ...session,
+      keyframes: keyframesWithUrls,
+      makeoverImages: makeoverImagesWithUrls,
+    };
   },
 });
 
@@ -64,7 +99,7 @@ export const addKeyframe = mutation({
     keyframe: v.object({
       perspective: v.string(),
       description: v.optional(v.string()),
-      imageData: v.string(),
+      storageId: v.id("_storage"),
       capturedAt: v.number(),
     }),
   },
@@ -102,7 +137,7 @@ export const addMakeoverImage = mutation({
   args: {
     id: v.id("sessions"),
     keyframeIndex: v.number(),
-    imageData: v.string(),
+    storageId: v.id("_storage"),
   },
   handler: async (ctx, args) => {
     const session = await ctx.db.get(args.id);
@@ -111,7 +146,7 @@ export const addMakeoverImage = mutation({
     const makeoverImages = session.makeoverImages || [];
     makeoverImages.push({
       keyframeIndex: args.keyframeIndex,
-      imageData: args.imageData,
+      storageId: args.storageId,
     });
 
     const progress = session.generationProgress || { total: 1, completed: 0 };

@@ -10,7 +10,9 @@ import { STYLES, type Keyframe } from "@/lib/types";
 
 interface MakeoverImage {
   keyframeIndex: number;
-  imageData: string;
+  imageData?: string;
+  storageId?: string;
+  imageUrl?: string;
 }
 
 function MakeoverContent(): React.ReactElement {
@@ -20,7 +22,7 @@ function MakeoverContent(): React.ReactElement {
   const [currentIndex, setCurrentIndex] = useState(0);
 
   const session = useQuery(
-    api.sessions.get,
+    api.sessions.getWithUrls,
     sessionIdParam ? { id: sessionIdParam as Id<"sessions"> } : "skip"
   );
 
@@ -32,8 +34,8 @@ function MakeoverContent(): React.ReactElement {
     );
   }
 
-  const keyframes = (session.keyframes || []) as Keyframe[];
-  const makeoverImages = (session.makeoverImages || []) as MakeoverImage[];
+  const keyframes = (session.keyframes || []) as unknown as Keyframe[];
+  const makeoverImages = (session.makeoverImages || []) as unknown as MakeoverImage[];
   const styleName =
     STYLES.find((s) => s.id === session.selectedStyle)?.name ||
     session.selectedStyle ||
@@ -105,7 +107,9 @@ function MakeoverContent(): React.ReactElement {
         <div className="space-y-6">
           <BeforeAfter
             beforeImage={currentKeyframe.imageData}
+            beforeUrl={currentKeyframe.imageUrl}
             afterImage={currentMakeover.imageData}
+            afterUrl={currentMakeover.imageUrl}
             styleName={styleName}
           />
 

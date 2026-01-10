@@ -7,12 +7,134 @@ import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { Room3DViewer } from "@/components/room-3d-viewer";
 import { validateSceneGraph } from "@/lib/scene-graph-builder";
-import type { SceneGraph, SceneGraphObject } from "@/lib/scene-graph-builder";
-import type { ScaledMeasurements, Keyframe } from "@/lib/types";
+import type { SceneGraph, FloorPoint, SceneGraphObject } from "@/lib/scene-graph-builder";
+import type { ScaledMeasurements, Keyframe, CustomShape } from "@/lib/types";
 
 interface MakeoverImage {
   keyframeIndex: number;
-  imageData: string;
+  imageData?: string;
+  storageId?: string;
+  imageUrl?: string;
+}
+
+function detectCorners(
+  points: Array<{ x: number; y: number }>,
+  angleThreshold: number = 25
+): Array<{ x: number; y: number }> {
+  if (points.length < 5) return points;
+
+  const corners: Array<{ x: number; y: number }> = [];
+  const windowSize = Math.max(3, Math.floor(points.length / 30));
+
+  corners.push(points[0]);
+
+  for (let i = windowSize; i < points.length - windowSize; i++) {
+    const prev = points[i - windowSize];
+    const curr = points[i];
+    const next = points[i + windowSize];
+
+    const angle1 = Math.atan2(curr.y - prev.y, curr.x - prev.x);
+    const angle2 = Math.atan2(next.y - curr.y, next.x - curr.x);
+
+    let angleDiff = Math.abs(angle2 - angle1) * (180 / Math.PI);
+    if (angleDiff > 180) angleDiff = 360 - angleDiff;
+
+    if (angleDiff > angleThreshold) {
+      const lastCorner = corners[corners.length - 1];
+      const dist = Math.sqrt((curr.x - lastCorner.x) ** 2 + (curr.y - lastCorner.y) ** 2);
+      if (dist > 15) {
+        corners.push(curr);
+      }
+    }
+  }
+
+  if (corners.length < 3) {
+    const step = Math.floor(points.length / 4);
+    return [
+      points[0],
+      points[step],
+      points[step * 2],
+      points[step * 3],
+    ].filter(Boolean);
+  }
+
+  return corners;
+}
+
+function convertCustomShapeToPolygon(
+  customShape: CustomShape,
+  roomWidth: number,
+  roomDepth: number
+): FloorPoint[] {
+  const { points } = customShape;
+  if (points.length < 3) return [];
+
+  const corners = detectCorners(points);
+  if (corners.length < 3) return [];
+
+  let minX = Infinity, maxX = -Infinity;
+  let minY = Infinity, maxY = -Infinity;
+  for (const p of corners) {
+    minX = Math.min(minX, p.x);
+    maxX = Math.max(maxX, p.x);
+    minY = Math.min(minY, p.y);
+    maxY = Math.max(maxY, p.y);
+  }
+
+  const shapeWidth = maxX - minX;
+  const shapeHeight = maxY - minY;
+  if (shapeWidth === 0 || shapeHeight === 0) return [];
+
+  return corners.map((p) => ({
+    x: ((p.x - minX) / shapeWidth - 0.5) * roomWidth,
+    z: ((p.y - minY) / shapeHeight - 0.5) * roomDepth,
+  }));
+}
+
+function generateLShapedPolygon(width: number, depth: number): FloorPoint[] {
+  const cutoutRatio = 0.4;
+  return [
+    { x: -width / 2, z: -depth / 2 },
+    { x: width / 2, z: -depth / 2 },
+    { x: width / 2, z: depth * cutoutRatio - depth / 2 },
+    { x: width * cutoutRatio - width / 2, z: depth * cutoutRatio - depth / 2 },
+    { x: width * cutoutRatio - width / 2, z: depth / 2 },
+    { x: -width / 2, z: depth / 2 },
+  ];
+}
+
+function enrichSceneGraphWithFloorPolygon(
+  graph: SceneGraph,
+  measurements: ScaledMeasurements
+): SceneGraph {
+  const { width, depth } = graph.room;
+
+  if (measurements.layoutType === "custom" && measurements.customShape) {
+    const floorPolygon = convertCustomShapeToPolygon(
+      measurements.customShape,
+      width,
+      depth
+    );
+
+    if (floorPolygon.length >= 3) {
+      return {
+        ...graph,
+        room: { ...graph.room, floorPolygon },
+      };
+    }
+  }
+
+  if (measurements.layoutType === "l-shaped") {
+    return {
+      ...graph,
+      room: {
+        ...graph.room,
+        floorPolygon: generateLShapedPolygon(width, depth),
+      },
+    };
+  }
+
+  return graph;
 }
 
 interface ProgressStep {
@@ -65,7 +187,7 @@ function Room3DContent(): React.ReactElement {
   const abortControllerRef = useRef<AbortController | null>(null);
 
   const session = useQuery(
-    api.sessions.get,
+    api.sessions.getWithUrls,
     sessionIdParam ? { id: sessionIdParam as Id<"sessions"> } : "skip"
   );
 
@@ -250,12 +372,17 @@ function Room3DContent(): React.ReactElement {
 
     const shouldUseCache = !forceRegenerate || hasRegenerated;
 
+    const measurements = session.scaledMeasurements as ScaledMeasurements | undefined;
+
     if (session.sceneGraph && shouldUseCache) {
       const storedGraph = session.sceneGraph as SceneGraph;
       const validation = validateSceneGraph(storedGraph);
       if (validation.valid) {
         console.log("[Room3D] Using stored scene graph");
-        setSceneGraph(storedGraph);
+        const enrichedGraph = measurements
+          ? enrichSceneGraphWithFloorPolygon(storedGraph, measurements)
+          : storedGraph;
+        setSceneGraph(enrichedGraph);
         return;
       }
       console.warn("[Room3D] Stored scene graph invalid, regenerating");
@@ -266,21 +393,22 @@ function Room3DContent(): React.ReactElement {
       setHasRegenerated(true);
     }
 
-    const measurements = session.scaledMeasurements as ScaledMeasurements | undefined;
     const style = session.selectedStyle;
-    const makeoverImages = (session.makeoverImages || []) as MakeoverImage[];
-    const keyframes = (session.keyframes || []) as Keyframe[];
+    const makeoverImages = (session.makeoverImages || []) as unknown as MakeoverImage[];
+    const keyframes = (session.keyframes || []) as unknown as Keyframe[];
 
     if (!measurements || !style) {
       setError("Missing measurements or style selection");
       return;
     }
 
-    const makeoverImage = makeoverImages[0]?.imageData;
-    const keyframeImage = keyframes[0]?.imageData;
-    const imageToAnalyze = makeoverImage || keyframeImage;
+    const firstMakeover = makeoverImages[0];
+    const firstKeyframe = keyframes[0];
 
-    if (!imageToAnalyze) {
+    const hasImage = firstMakeover?.imageData || firstMakeover?.imageUrl ||
+                     firstKeyframe?.imageData || firstKeyframe?.imageUrl;
+
+    if (!hasImage) {
       setError("No images available for scene analysis");
       return;
     }
@@ -288,12 +416,35 @@ function Room3DContent(): React.ReactElement {
     setIsGenerating(true);
     setError(null);
 
-    generateSceneGraph(imageToAnalyze, measurements, style)
+    const fetchImageAsBase64 = async (url: string): Promise<string> => {
+      const response = await fetch(url);
+      const blob = await response.blob();
+      return new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const base64 = (reader.result as string).split(",")[1];
+          resolve(base64);
+        };
+        reader.readAsDataURL(blob);
+      });
+    };
+
+    const getImageBase64 = async (): Promise<string> => {
+      if (firstMakeover?.imageData) return firstMakeover.imageData;
+      if (firstMakeover?.imageUrl) return fetchImageAsBase64(firstMakeover.imageUrl);
+      if (firstKeyframe?.imageData) return firstKeyframe.imageData;
+      if (firstKeyframe?.imageUrl) return fetchImageAsBase64(firstKeyframe.imageUrl);
+      throw new Error("No image available");
+    };
+
+    getImageBase64()
+      .then((imageBase64) => generateSceneGraph(imageBase64, measurements, style))
       .then(async (graph) => {
         if (graph) {
           const validation = validateSceneGraph(graph);
           if (validation.valid) {
-            setSceneGraph(graph);
+            const enrichedGraph = enrichSceneGraphWithFloorPolygon(graph, measurements);
+            setSceneGraph(enrichedGraph);
             if (sessionIdParam) {
               await setSceneGraphMutation({
                 id: sessionIdParam as Id<"sessions">,
