@@ -431,9 +431,9 @@ export function Room3DViewer({
     objSpec: SceneGraphObject,
     position: { x: number; z: number; rotation: number }
   ): Promise<void> {
-    const { id, variant, material } = objSpec;
+    const { id, variant, material, customUrl } = objSpec;
     const assetKey = `${id}.${variant}`;
-    const assetPath = ASSET_REGISTRY[assetKey];
+    const assetPath = customUrl || ASSET_REGISTRY[assetKey];
 
     if (!assetPath) {
       throw new Error(`No asset found for ${assetKey}`);
@@ -459,16 +459,33 @@ export function Room3DViewer({
           if (normalization) {
             model.scale.setScalar(normalization.scale);
             model.rotation.y = normalization.rotation;
+          } else {
+            // Auto-scale custom/unknown models to fit within reasonable bounds
+            const box = new THREE.Box3().setFromObject(model);
+            const size = new THREE.Vector3();
+            box.getSize(size);
+            const maxDimension = Math.max(size.x, size.y, size.z);
+
+            // Target size: ~1 meter for the largest dimension
+            const targetSize = 1.0;
+            if (maxDimension > 0) {
+              const autoScale = targetSize / maxDimension;
+              model.scale.setScalar(autoScale);
+            }
           }
 
-          const materialParams = MATERIAL_LIBRARY[material];
-          if (materialParams) {
-            const mat = new THREE.MeshStandardMaterial(materialParams);
-            model.traverse((child) => {
-              if ((child as THREE.Mesh).isMesh) {
-                (child as THREE.Mesh).material = mat;
-              }
-            });
+          // For custom models, preserve original materials from the GLB
+          // For registered assets, apply material from library
+          if (!customUrl) {
+            const materialParams = MATERIAL_LIBRARY[material];
+            if (materialParams) {
+              const mat = new THREE.MeshStandardMaterial(materialParams);
+              model.traverse((child) => {
+                if ((child as THREE.Mesh).isMesh) {
+                  (child as THREE.Mesh).material = mat;
+                }
+              });
+            }
           }
 
           const box = new THREE.Box3().setFromObject(model);
