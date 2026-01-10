@@ -11,6 +11,7 @@ export interface SceneGraphObject {
   position?: string;
   orientation?: string;
   wall?: string;
+  customUrl?: string;
 }
 
 export interface SceneGraph {

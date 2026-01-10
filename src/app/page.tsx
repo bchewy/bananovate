@@ -59,12 +59,20 @@ export default function Home(): React.ReactElement {
           </div>
         </div>
 
-        <Link
-          href="/scan"
-          className="inline-flex h-12 items-center justify-center rounded-full bg-blue-600 px-8 text-base font-medium text-white transition-colors hover:bg-blue-700"
-        >
-          Start Scanning
-        </Link>
+        <div className="flex flex-col sm:flex-row gap-4">
+          <Link
+            href="/scan"
+            className="inline-flex h-12 items-center justify-center rounded-full bg-blue-600 px-8 text-base font-medium text-white transition-colors hover:bg-blue-700"
+          >
+            Start Scanning
+          </Link>
+          <Link
+            href="/asset-hunting"
+            className="inline-flex h-12 items-center justify-center rounded-full border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-8 text-base font-medium text-zinc-900 dark:text-white transition-colors hover:bg-zinc-50 dark:hover:bg-zinc-700"
+          >
+            Hunt Furniture
+          </Link>
+        </div>
 
         <p className="mt-6 text-xs text-zinc-400 dark:text-zinc-500">
           Powered by Gemini Live API
