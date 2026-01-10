@@ -10,7 +10,13 @@ export default defineConfig({
   publicDir: '../../assets', // Serve assets from project root
   server: {
     port: 3000,
+    host: '0.0.0.0', // Expose on all network interfaces
     open: true,
+    allowedHosts: [
+      '.ngrok-free.dev',
+      '.ngrok.io',
+      '.loca.lt'
+    ],
     fs: {
       // Allow serving files from project root
       allow: ['../..']

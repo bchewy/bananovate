@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, maximum-scale=1.0">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>ROOMTHINK - Future View</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+      overflow: hidden;
+      background: #000;
+      color: #ffffff;
+      touch-action: none;
+    }
+
+    /* Camera video feed */
+    #video {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      z-index: 0;
+      display: none; /* Hidden until camera is activated */
+    }
+
+    /* 3D Canvas overlay */
+    #canvas {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 1;
+    }
+
+    /* UI Overlay */
+    #ui {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 10;
+      pointer-events: none;
+    }
+
+    #ui > * {
+      pointer-events: auto;
+    }
+
+    /* Top bar */
+    .top-bar {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      padding: env(safe-area-inset-top, 20px) 20px 20px 20px;
+      background: linear-gradient(to bottom, rgba(0,0,0,0.7) 0%, transparent 100%);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .app-title {
+      font-size: 20px;
+      font-weight: 600;
+      color: white;
+      text-shadow: 0 2px 4px rgba(0,0,0,0.5);
+    }
+
+    .status-indicator {
+      padding: 6px 12px;
+      background: rgba(74, 144, 226, 0.9);
+      border-radius: 20px;
+      font-size: 12px;
+      font-weight: 500;
+      backdrop-filter: blur(10px);
+    }
+
+    .status-indicator.error {
+      background: rgba(226, 74, 74, 0.9);
+    }
+
+    .status-indicator.success {
+      background: rgba(74, 226, 74, 0.9);
+    }
+
+    /* Bottom controls */
+    .bottom-controls {
+      position: absolute;
+      bottom: 0;
+      left: 0;
+      width: 100%;
+      padding: 20px 20px calc(env(safe-area-inset-bottom, 20px) + 20px) 20px;
+      background: linear-gradient(to top, rgba(0,0,0,0.7) 0%, transparent 100%);
+    }
+
+    /* Main action button */
+    .main-button {
+      width: 100%;
+      padding: 18px;
+      background: #4a90e2;
+      color: white;
+      border: none;
+      border-radius: 12px;
+      font-size: 16px;
+      font-weight: 600;
+      cursor: pointer;
+      margin-bottom: 12px;
+      box-shadow: 0 4px 12px rgba(74, 144, 226, 0.4);
+      transition: all 0.2s;
+    }
+
+    .main-button:active {
+      transform: scale(0.98);
+    }
+
+    .main-button:disabled {
+      background: rgba(255, 255, 255, 0.2);
+      box-shadow: none;
+      cursor: not-allowed;
+    }
+
+    .secondary-button {
+      width: 100%;
+      padding: 14px;
+      background: rgba(255, 255, 255, 0.15);
+      backdrop-filter: blur(10px);
+      color: white;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      border-radius: 12px;
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+      margin-bottom: 8px;
+    }
+
+    .secondary-button:active {
+      background: rgba(255, 255, 255, 0.25);
+    }
+
+    /* Welcome screen */
+    .welcome-screen {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      padding: 40px;
+      text-align: center;
+      z-index: 100;
+    }
+
+    .welcome-screen.hidden {
+      display: none;
+    }
+
+    .welcome-screen h1 {
+      font-size: 48px;
+      font-weight: 700;
+      margin-bottom: 16px;
+      text-shadow: 0 4px 8px rgba(0,0,0,0.2);
+    }
+
+    .welcome-screen p {
+      font-size: 18px;
+      line-height: 1.6;
+      margin-bottom: 32px;
+      opacity: 0.9;
+    }
+
+    .welcome-screen .main-button {
+      max-width: 300px;
+    }
+
+    /* Instructions overlay */
+    .instructions {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      background: rgba(0, 0, 0, 0.85);
+      backdrop-filter: blur(10px);
+      border-radius: 16px;
+      padding: 24px;
+      max-width: 320px;
+      text-align: center;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+
+    .instructions.hidden {
+      display: none;
+    }
+
+    .instructions h2 {
+      font-size: 20px;
+      margin-bottom: 12px;
+    }
+
+    .instructions p {
+      font-size: 14px;
+      line-height: 1.6;
+      opacity: 0.8;
+      margin-bottom: 20px;
+    }
+
+    /* Calibration crosshair */
+    .crosshair {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      width: 60px;
+      height: 60px;
+      display: none;
+    }
+
+    .crosshair.active {
+      display: block;
+    }
+
+    .crosshair::before,
+    .crosshair::after {
+      content: '';
+      position: absolute;
+      background: rgba(74, 226, 74, 0.8);
+      box-shadow: 0 0 10px rgba(74, 226, 74, 0.6);
+    }
+
+    .crosshair::before {
+      top: 50%;
+      left: 0;
+      width: 100%;
+      height: 2px;
+      transform: translateY(-50%);
+    }
+
+    .crosshair::after {
+      left: 50%;
+      top: 0;
+      width: 2px;
+      height: 100%;
+      transform: translateX(-50%);
+    }
+
+    /* Loading spinner */
+    .loading {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      text-align: center;
+      display: none;
+      z-index: 50;
+    }
+
+    .loading.active {
+      display: block;
+    }
+
+    .spinner {
+      width: 50px;
+      height: 50px;
+      border: 3px solid rgba(255, 255, 255, 0.2);
+      border-top-color: #4a90e2;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+      margin: 0 auto 16px;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+  </style>
+</head>
+<body>
+  <!-- Camera video feed (background) -->
+  <video id="video" playsinline autoplay></video>
+
+  <!-- 3D Canvas (foreground) -->
+  <canvas id="canvas"></canvas>
+
+  <!-- Welcome Screen -->
+  <div id="welcomeScreen" class="welcome-screen">
+    <h1>ROOMTHINK</h1>
+    <p>Step into your future home.<br>Experience your renovation at real scale.</p>
+    <button id="btnStart" class="main-button">Start Future View</button>
+  </div>
+
+  <!-- Main UI -->
+  <div id="ui" style="display: none;">
+    <!-- Top bar -->
+    <div class="top-bar">
+      <div class="app-title">ROOMTHINK</div>
+      <div id="statusIndicator" class="status-indicator">Ready</div>
+    </div>
+
+    <!-- Calibration crosshair -->
+    <div id="crosshair" class="crosshair"></div>
+
+    <!-- Instructions overlay -->
+    <div id="instructions" class="instructions hidden">
+      <h2>📱 Hold phone upright</h2>
+      <p>Point your camera at where you want the room to appear, then tap "Set Anchor"</p>
+      <button id="btnCloseInstructions" class="secondary-button">Got it</button>
+    </div>
+
+    <!-- Bottom controls -->
+    <div class="bottom-controls">
+      <button id="btnCalibrate" class="main-button" style="display: none;">Set Anchor Point</button>
+      <button id="btnEnterFutureView" class="main-button" style="display: none;">Enter Future View</button>
+      <button id="btnExit" class="secondary-button" style="display: none;">Exit View</button>
+    </div>
+  </div>
+
+  <!-- Loading spinner -->
+  <div id="loading" class="loading">
+    <div class="spinner"></div>
+    <div>Loading room...</div>
+  </div>
+
+  <script type="module">
+    import { RoomRenderer } from '../src/renderer.js';
+    import { DeviceOrientationControls } from '../src/deviceOrientationControls.js';
+    import { EXAMPLE_SCENE } from '../../scene/schema.js';
+
+    // State machine
+    let state = 'welcome'; // welcome -> setup -> calibrating -> viewing
+    let renderer = null;
+    let deviceControls = null;
+    let videoStream = null;
+
+    // DOM elements
+    const welcomeScreen = document.getElementById('welcomeScreen');
+    const ui = document.getElementById('ui');
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('canvas');
+    const statusIndicator = document.getElementById('statusIndicator');
+    const instructions = document.getElementById('instructions');
+    const crosshair = document.getElementById('crosshair');
+    const loading = document.getElementById('loading');
+    const btnStart = document.getElementById('btnStart');
+    const btnCalibrate = document.getElementById('btnCalibrate');
+    const btnEnterFutureView = document.getElementById('btnEnterFutureView');
+    const btnExit = document.getElementById('btnExit');
+    const btnCloseInstructions = document.getElementById('btnCloseInstructions');
+
+    // Status helpers
+    function setStatus(message, type = 'info') {
+      statusIndicator.textContent = message;
+      statusIndicator.className = `status-indicator ${type}`;
+    }
+
+    function showLoading(show) {
+      loading.classList.toggle('active', show);
+    }
+
+    // Start the experience
+    btnStart.addEventListener('click', async () => {
+      try {
+        showLoading(true);
+
+        // IMPORTANT: Request motion sensors FIRST (before any async operations)
+        // iOS requires this to be the first thing in the click handler
+        setStatus('Requesting motion sensors...', 'info');
+        if (typeof DeviceOrientationEvent !== 'undefined' &&
+            typeof DeviceOrientationEvent.requestPermission === 'function') {
+          const response = await DeviceOrientationEvent.requestPermission();
+          if (response !== 'granted') {
+            throw new Error('Motion sensor permission denied');
+          }
+        }
+
+        // 1. Request camera permission
+        setStatus('Requesting camera...', 'info');
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: 'environment', // Back camera
+            width: { ideal: 1280 },
+            height: { ideal: 720 }
+          }
+        });
+
+        videoStream = stream;
+        video.srcObject = stream;
+        video.style.display = 'block';
+
+        // 2. Initialize renderer
+        setStatus('Initializing 3D...', 'info');
+        renderer = new RoomRenderer(canvas);
+
+        // Make canvas transparent so camera shows through
+        renderer.scene.background = null;
+        renderer.renderer.setClearColor(0x000000, 0);
+
+        // 4. Initialize device orientation controls
+        deviceControls = new DeviceOrientationControls(renderer.camera);
+
+        // Replace renderer's OrbitControls with DeviceOrientationControls
+        if (renderer.controls) {
+          renderer.controls.dispose();
+          renderer.controls = null;
+        }
+
+        // Update renderer's animate loop to use device controls
+        const originalAnimate = renderer.animate.bind(renderer);
+        renderer.animate = function() {
+          requestAnimationFrame(() => renderer.animate());
+          if (deviceControls) {
+            deviceControls.update();
+          }
+          renderer.renderer.render(renderer.scene, renderer.camera);
+        };
+        renderer.animate();
+
+        // Transition to setup state
+        welcomeScreen.classList.add('hidden');
+        ui.style.display = 'block';
+        instructions.classList.remove('hidden');
+        btnCalibrate.style.display = 'block';
+        state = 'setup';
+
+        setStatus('Ready', 'success');
+        showLoading(false);
+
+      } catch (error) {
+        console.error('Setup error:', error);
+        alert('Error: ' + error.message + '\n\nPlease ensure you grant camera and motion sensor permissions.');
+        showLoading(false);
+      }
+    });
+
+    // Request device orientation permission (iOS 13+)
+    async function requestOrientationPermission() {
+      if (deviceControls) {
+        const granted = await deviceControls.requestPermission();
+        if (!granted) {
+          throw new Error('Motion sensor permission denied');
+        }
+      } else if (typeof DeviceOrientationEvent !== 'undefined' &&
+                 typeof DeviceOrientationEvent.requestPermission === 'function') {
+        const response = await DeviceOrientationEvent.requestPermission();
+        if (response !== 'granted') {
+          throw new Error('Motion sensor permission denied');
+        }
+      }
+    }
+
+    // Close instructions
+    btnCloseInstructions.addEventListener('click', () => {
+      instructions.classList.add('hidden');
+    });
+
+    // Calibrate anchor point
+    btnCalibrate.addEventListener('click', () => {
+      crosshair.classList.add('active');
+      setStatus('Setting anchor...', 'info');
+
+      // Calibrate device orientation
+      if (deviceControls) {
+        deviceControls.calibrate();
+      }
+
+      // Position camera at origin
+      renderer.camera.position.set(0, 1.6, 0); // Eye level (1.6m)
+
+      setTimeout(() => {
+        crosshair.classList.remove('active');
+        setStatus('Anchor set', 'success');
+        btnCalibrate.style.display = 'none';
+        btnEnterFutureView.style.display = 'block';
+        state = 'calibrated';
+      }, 1000);
+    });
+
+    // Enter future view
+    btnEnterFutureView.addEventListener('click', async () => {
+      try {
+        showLoading(true);
+        setStatus('Loading room...', 'info');
+
+        // Render the 3D scene
+        await renderer.renderScene(EXAMPLE_SCENE);
+
+        // Hide camera feed (optional - show just 3D scene)
+        // video.style.display = 'none';
+
+        setStatus('Future View', 'success');
+        btnEnterFutureView.style.display = 'none';
+        btnExit.style.display = 'block';
+        state = 'viewing';
+
+        showLoading(false);
+
+      } catch (error) {
+        console.error('Render error:', error);
+        setStatus('Error loading room', 'error');
+        alert('Error loading room: ' + error.message);
+        showLoading(false);
+      }
+    });
+
+    // Exit view
+    btnExit.addEventListener('click', () => {
+      if (confirm('Exit Future View?')) {
+        // Clean up
+        if (renderer) {
+          renderer.clearScene();
+        }
+        if (deviceControls) {
+          deviceControls.dispose();
+        }
+        if (videoStream) {
+          videoStream.getTracks().forEach(track => track.stop());
+        }
+
+        // Reload page
+        window.location.reload();
+      }
+    });
+
+    // Handle page visibility (pause when app is backgrounded)
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        // Pause rendering
+        if (renderer && renderer.renderer) {
+          renderer.renderer.setAnimationLoop(null);
+        }
+      } else {
+        // Resume rendering
+        if (renderer && renderer.animate) {
+          renderer.animate();
+        }
+      }
+    });
+
+    console.log('ROOMTHINK Mobile AR initialized');
+  </script>
+</body>
+</html>
