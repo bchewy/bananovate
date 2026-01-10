@@ -459,7 +459,7 @@ Rules:
                     setTimeout(() => {
                       if (session) {
                         const remaining = CAPTURE_COUNT - captureCount;
-                        const prompt = `Got it! ${remaining} more photos to go. Look at the video stream - what do you see now? Describe and guide me!`;
+                        const prompt = `${remaining} left. What's next?`;
                         console.log("[Gemini Request] Sending follow-up (text only, video via stream):", prompt);
                         session.sendClientContent({
                           turns: [{
@@ -469,7 +469,7 @@ Rules:
                           turnComplete: true,
                         });
                       }
-                    }, 500);
+                    }, 50);
                   }
                 }
               }
@@ -518,12 +518,13 @@ Rules:
 
                 textBuffer = "";
 
-                // Send follow-up to keep conversation going
+                // Send follow-up to keep conversation going (minimal prompt for speed)
                 if (session && captureCount < CAPTURE_COUNT) {
+                  const remaining = CAPTURE_COUNT - captureCount;
                   session.sendClientContent({
                     turns: [{
                       role: "user",
-                      parts: [{ text: `${captureCount} photos taken. Keep guiding me!` }]
+                      parts: [{ text: `${remaining} left. Next?` }]
                     }],
                     turnComplete: true,
                   });
@@ -559,6 +560,7 @@ Rules:
     };
 
     let frameCount = 0;
+    let skipStreamingUntil = 0; // Prevents duplicate frame sends after sendClientContent
 
     // Send frame WITH text turn using inlineData (not separate sendRealtimeInput)
     const sendFrameWithText = (frameBase64: string, text: string) => {
@@ -569,6 +571,8 @@ Rules:
 
       try {
         frameCount++;
+        // Skip streaming for 300ms after sending via sendClientContent to avoid redundancy
+        skipStreamingUntil = Date.now() + 300;
         console.log("[Gemini Request] Sending turn #" + frameCount + " with image (" + frameBase64.length + " bytes)");
         console.log("[Gemini Request] Text:", text);
 
@@ -592,12 +596,14 @@ Rules:
       }
     };
 
-    // Legacy sendFrame for backwards compatibility (now uses sendRealtimeInput as fallback)
+    // Continuous video context streaming via sendRealtimeInput
     const sendFrame = (frameBase64: string) => {
       if (!session || !isConnected) return;
-      // Still send realtime input for continuous video context
+      // Skip if we just sent a frame via sendClientContent to avoid redundancy
+      if (Date.now() < skipStreamingUntil) return;
+      // Use video: for explicit video streaming
       session.sendRealtimeInput({
-        media: {
+        video: {
           mimeType: "image/jpeg",
           data: frameBase64,
         },
@@ -753,13 +759,13 @@ Rules:
       () => {
         console.log("[Scan] Connection established");
 
-        // Also stream frames in background for continuous context
+        // Also stream frames in background for continuous context (~6 FPS)
         frameIntervalRef.current = setInterval(() => {
           const frame = captureFrame();
           if (frame && geminiSessionRef.current) {
             geminiSessionRef.current.sendFrame(frame);
           }
-        }, 500);
+        }, 150);
 
         // Capture frame and send WITH initial prompt (key change!)
         setTimeout(() => {
@@ -768,7 +774,7 @@ Rules:
             console.log("[Scan] Sending initial prompt with frame:", frame ? frame.length + " bytes" : "none");
             geminiSessionRef.current.sendInitialPrompt(frame || undefined);
           }
-        }, 500);
+        }, 200);
       }
     );
 
