@@ -8,7 +8,13 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import { RoomSketch } from "@/components/room-sketch";
 import { StylePicker } from "@/components/style-picker";
 import { useConvexUpload } from "@/hooks/use-convex-upload";
-import { STYLES, type StyleId, type ScaledMeasurements, type Keyframe } from "@/lib/types";
+import {
+  STYLES,
+  type StyleId,
+  type ScaledMeasurements,
+  type Keyframe,
+  type RoomConcept,
+} from "@/lib/types";
 
 function ResultsContent(): React.ReactElement {
   const searchParams = useSearchParams();
@@ -23,6 +29,7 @@ function ResultsContent(): React.ReactElement {
   const addMakeoverImage = useMutation(api.sessions.addMakeoverImage);
   const completeGeneration = useMutation(api.sessions.completeGeneration);
   const setMeasurementsMutation = useMutation(api.sessions.setMeasurements);
+  const setRoomConceptMutation = useMutation(api.sessions.setRoomConcept);
   const { uploadImage } = useConvexUpload();
 
   const [selectedStyle, setSelectedStyle] = useState<StyleId | null>(null);
@@ -82,54 +89,102 @@ function ResultsContent(): React.ReactElement {
       layoutType: "rectangular",
     };
 
-  const handleGenerateAllMakeovers = async (): Promise<void> => {
+  // Helper to fetch image as base64
+  const fetchImageAsBase64 = async (url: string): Promise<string> => {
+    const response = await fetch(url);
+    const blob = await response.blob();
+    return new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const base64 = (reader.result as string).split(",")[1];
+        resolve(base64);
+      };
+      reader.readAsDataURL(blob);
+    });
+  };
+
+  // Generate makeovers for each keyframe (preserving original angles)
+  const handleGenerateMakeovers = async (): Promise<void> => {
     if (!selectedStyle || !sessionIdParam || keyframes.length === 0) return;
 
     setIsGenerating(true);
     const styleName = STYLES.find((s) => s.id === selectedStyle)?.name || selectedStyle;
-    const roomContext = `${displayMeasurements.layoutType} room, approximately ${displayMeasurements.floorAreaRangeM2.min}-${displayMeasurements.floorAreaRangeM2.max}m², ${displayMeasurements.ceilingHeight} ceilings`;
 
     try {
+      // Step 1: Generate Room Concept
+      setGenerationStatus("Creating room design concept...");
+      console.log("[Results] Generating room concept...");
+
+      // Get reference image from first keyframe
+      let referenceImage: string | undefined;
+      const firstKeyframe = keyframes[0];
+      if (firstKeyframe.imageData) {
+        referenceImage = firstKeyframe.imageData;
+      } else if (firstKeyframe.imageUrl) {
+        referenceImage = await fetchImageAsBase64(firstKeyframe.imageUrl);
+      }
+
+      const conceptResponse = await fetch("/api/generate-room-concept", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          style: styleName,
+          measurements: displayMeasurements,
+          roomState: session?.roomState,
+          referenceImage,
+        }),
+      });
+
+      const conceptData = await conceptResponse.json();
+      if (!conceptData.roomConcept) {
+        throw new Error(conceptData.error || "Failed to generate room concept");
+      }
+
+      const roomConcept: RoomConcept = conceptData.roomConcept;
+      console.log("[Results] Room concept generated:", roomConcept.furniture.length, "furniture pieces");
+
+      // Store concept in session
+      await setRoomConceptMutation({
+        id: sessionIdParam as Id<"sessions">,
+        roomConcept,
+      });
+
+      // Step 2: Start generation
       await startGeneration({
         id: sessionIdParam as Id<"sessions">,
         style: selectedStyle,
         totalKeyframes: keyframes.length,
       });
 
+      // Step 3: Generate makeover for each keyframe (preserving original camera angle)
+      // Each image is analyzed for its own room features (wood panel wall, windows, etc.)
+      // Furniture placement is described relative to these features for consistency
+
       for (let i = 0; i < keyframes.length; i++) {
         const keyframe = keyframes[i];
-
-        setGenerationStatus(`Generating makeover ${i + 1} of ${keyframes.length}...`);
+        setGenerationStatus(`Transforming photo ${i + 1} of ${keyframes.length}...`);
 
         try {
-          let imageBase64 = keyframe.imageData;
-
-          if (!imageBase64 && keyframe.imageUrl) {
-            console.log(`[Results] Fetching image from URL for keyframe ${i}`);
-            const imgResponse = await fetch(keyframe.imageUrl);
-            const blob = await imgResponse.blob();
-            imageBase64 = await new Promise<string>((resolve) => {
-              const reader = new FileReader();
-              reader.onloadend = () => {
-                const base64 = (reader.result as string).split(",")[1];
-                resolve(base64);
-              };
-              reader.readAsDataURL(blob);
-            });
+          // Get image data for this keyframe
+          let imageBase64: string | undefined;
+          if (keyframe.imageData) {
+            imageBase64 = keyframe.imageData;
+          } else if (keyframe.imageUrl) {
+            imageBase64 = await fetchImageAsBase64(keyframe.imageUrl);
           }
 
           if (!imageBase64) {
-            console.warn(`Skipping keyframe ${i} - no image data`);
+            console.warn(`[Results] No image available for keyframe ${i}, skipping`);
             continue;
           }
 
-          const response = await fetch("/api/generate-makeover", {
+          const response = await fetch("/api/generate-makeover-v2", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               imageBase64,
+              roomConcept,
               style: styleName,
-              roomContext,
             }),
           });
 
@@ -138,18 +193,18 @@ function ResultsContent(): React.ReactElement {
           if (data.imageBase64) {
             console.log(`[Results] Uploading makeover ${i + 1} to storage...`);
             const storageId = await uploadImage(data.imageBase64);
-            console.log(`[Results] Uploaded with storageId: ${storageId}`);
 
             await addMakeoverImage({
               id: sessionIdParam as Id<"sessions">,
               keyframeIndex: i,
               storageId: storageId as Id<"_storage">,
             });
+            console.log(`[Results] Makeover ${i + 1} saved`);
           } else {
-            console.error(`Failed to generate makeover for keyframe ${i}:`, data.textResponse || data.error);
+            console.error(`Failed to generate makeover ${i + 1}:`, data.textResponse || data.error);
           }
         } catch (err) {
-          console.error(`Error generating makeover for keyframe ${i}:`, err);
+          console.error(`Error generating makeover ${i + 1}:`, err);
         }
       }
 
@@ -261,7 +316,7 @@ function ResultsContent(): React.ReactElement {
           )}
 
           <button
-            onClick={handleGenerateAllMakeovers}
+            onClick={handleGenerateMakeovers}
             disabled={!selectedStyle || isGenerating || keyframes.length === 0}
             className="w-full rounded-full bg-blue-600 py-4 text-base font-semibold text-white transition-colors hover:bg-blue-700 disabled:bg-zinc-400 disabled:cursor-not-allowed shadow-lg"
           >
@@ -269,7 +324,7 @@ function ResultsContent(): React.ReactElement {
               ? "Generating..."
               : keyframes.length === 0
               ? "No Photos Available"
-              : `Generate ${keyframes.length} Makeover${keyframes.length !== 1 ? "s" : ""}`}
+              : `Generate ${keyframes.length} Makeover${keyframes.length > 1 ? "s" : ""}`}
           </button>
         </div>
       </div>

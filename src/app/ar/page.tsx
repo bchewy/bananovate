@@ -1,0 +1,583 @@
+"use client";
+
+import { Suspense, useState, useEffect, useRef, useCallback } from "react";
+import { useSearchParams } from "next/navigation";
+import { useQuery } from "convex/react";
+import { api } from "../../../convex/_generated/api";
+import type { Id } from "../../../convex/_generated/dataModel";
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import type { SceneGraph, SceneGraphObject } from "@/lib/scene-graph-builder";
+
+// Same asset registry as room-3d-viewer
+const ASSET_REGISTRY: Record<string, string> = {
+  "sofa.compact": "/kaelan/assets/models/canvas_two_section_sofa.glb",
+  "sofa.standard": "/kaelan/assets/models/three_section_L_sofa.glb",
+  "sofa.luxury": "/kaelan/assets/models/chesterfield_sofa.glb",
+  "sofa.lounge": "/kaelan/assets/models/single_seat_lounge_sofa.glb",
+  "tv_console.compact": "/kaelan/assets/models/2_section_compact_TV_console_medium_height.glb",
+  "tv_console.standard": "/kaelan/assets/models/rectangle_3_section_TV_console.glb",
+  "tv_console.low": "/kaelan/assets/models/rectangle_3_section_TV_console_short_legs.glb",
+  "coffee_table.small": "/kaelan/assets/models/coffee_table_small.glb",
+  "coffee_table.standard": "/kaelan/assets/models/coffee_table_standard.glb",
+  "coffee_table.glass": "/kaelan/assets/models/coffee_table_glass.glb",
+  "floor_lamp.minimal": "/kaelan/assets/models/floor_lamp_minimal.glb",
+  "floor_lamp.arc": "/kaelan/assets/models/floor_lamp_arc.glb",
+  "shelving.low": "/kaelan/assets/models/small_shelve.glb",
+  "shelving.tall": "/kaelan/assets/models/tall_shelve.glb",
+  "shelving.industrial": "/kaelan/assets/models/steel_frame_shelves.glb",
+  "side_table.small": "/kaelan/assets/models/side_table_small.glb",
+  "side_table.record": "/kaelan/assets/models/side_record_table.glb",
+  "rug.small": "/kaelan/assets/models/rug_small.glb",
+};
+
+const MODEL_NORMALIZATIONS: Record<string, { scale: number; rotation: number }> = {
+  "sofa.compact": { scale: 0.028, rotation: -Math.PI / 2 },
+  "sofa.standard": { scale: 1.2, rotation: Math.PI },
+  "sofa.luxury": { scale: 1.03, rotation: Math.PI },
+  "sofa.lounge": { scale: 0.06, rotation: Math.PI },
+  "tv_console.compact": { scale: 1.2, rotation: 0 },
+  "tv_console.standard": { scale: 0.86, rotation: 0 },
+  "tv_console.low": { scale: 0.99, rotation: 0 },
+  "coffee_table.small": { scale: 0.00108, rotation: 0 },
+  "coffee_table.standard": { scale: 0.2, rotation: 0 },
+  "coffee_table.glass": { scale: 0.0009, rotation: 0 },
+  "floor_lamp.minimal": { scale: 0.8, rotation: 0 },
+  "floor_lamp.arc": { scale: 0.9, rotation: 0 },
+  "shelving.low": { scale: 0.13, rotation: 0 },
+  "shelving.tall": { scale: 0.22, rotation: 0 },
+  "shelving.industrial": { scale: 0.84, rotation: 0 },
+  "side_table.small": { scale: 0.14, rotation: 0 },
+  "side_table.record": { scale: 1.28, rotation: 0 },
+  "rug.small": { scale: 0.37, rotation: 0 },
+};
+
+type ARState = "welcome" | "requesting" | "calibrating" | "viewing" | "error";
+
+function MobileARContent(): React.ReactElement {
+  const searchParams = useSearchParams();
+  const sessionId = searchParams.get("session");
+
+  const [state, setState] = useState<ARState>("welcome");
+  const [error, setError] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState("Ready");
+  const [loadedCount, setLoadedCount] = useState(0);
+  const [totalModels, setTotalModels] = useState(0);
+
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const videoStreamRef = useRef<MediaStream | null>(null);
+  const calibrationOffsetRef = useRef<number>(0);
+  const animationFrameRef = useRef<number | null>(null);
+
+  const session = useQuery(
+    api.sessions.getWithUrls,
+    sessionId ? { id: sessionId as Id<"sessions"> } : "skip"
+  );
+
+  const sceneGraph = session?.sceneGraph as SceneGraph | undefined;
+
+  // Initialize Three.js scene
+  const initScene = useCallback(() => {
+    if (!canvasRef.current) return;
+
+    const scene = new THREE.Scene();
+    scene.background = null; // Transparent for camera overlay
+
+    const camera = new THREE.PerspectiveCamera(
+      75,
+      window.innerWidth / window.innerHeight,
+      0.1,
+      1000
+    );
+    // Position user at south side of room looking north (toward furniture)
+    // This gives a natural "entering the room" perspective
+    camera.position.set(0, 1.6, 3); // Eye level, 3m from center (back of room)
+    camera.lookAt(0, 1, 0); // Look toward room center
+
+    const renderer = new THREE.WebGLRenderer({
+      canvas: canvasRef.current,
+      alpha: true,
+      antialias: true,
+    });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setClearColor(0x000000, 0);
+
+    // Add lighting
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+    scene.add(ambientLight);
+
+    const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+    directionalLight.position.set(5, 10, 5);
+    scene.add(directionalLight);
+
+    sceneRef.current = scene;
+    cameraRef.current = camera;
+    rendererRef.current = renderer;
+  }, []);
+
+  // Load a single furniture model
+  const loadModel = useCallback((
+    scene: THREE.Scene,
+    obj: SceneGraphObject,
+    position: { x: number; z: number; rotation: number }
+  ): Promise<void> => {
+    return new Promise((resolve) => {
+      const assetKey = `${obj.id}.${obj.variant}`;
+      const assetPath = ASSET_REGISTRY[assetKey];
+
+      if (!assetPath) {
+        // Create placeholder box if no model found
+        console.log(`[AR] No model for ${assetKey}, using placeholder`);
+        createPlaceholder(scene, obj, position);
+        resolve();
+        return;
+      }
+
+      const loader = new GLTFLoader();
+      loader.load(
+        assetPath,
+        (gltf) => {
+          const model = gltf.scene;
+
+          // Apply normalization (scale and rotation)
+          const normalization = MODEL_NORMALIZATIONS[assetKey];
+          if (normalization) {
+            model.scale.setScalar(normalization.scale);
+            model.rotation.y = normalization.rotation;
+          }
+
+          // Position model on the floor
+          const box = new THREE.Box3().setFromObject(model);
+          const minY = box.min.y;
+          if (Math.abs(minY) > 0.01) {
+            model.position.y = -minY;
+          }
+
+          model.position.x = position.x;
+          model.position.z = position.z;
+          model.rotation.y += position.rotation;
+
+          scene.add(model);
+          console.log(`[AR] Loaded ${assetKey}`);
+          resolve();
+        },
+        undefined,
+        () => {
+          console.log(`[AR] Failed to load ${assetKey}, using placeholder`);
+          createPlaceholder(scene, obj, position);
+          resolve();
+        }
+      );
+    });
+  }, []);
+
+  // Create placeholder box for missing models
+  const createPlaceholder = (
+    scene: THREE.Scene,
+    obj: SceneGraphObject,
+    position: { x: number; z: number; rotation: number }
+  ) => {
+    const sizes: Record<string, [number, number, number]> = {
+      sofa: [1.8, 0.8, 0.9],
+      tv_console: [1.2, 0.5, 0.4],
+      coffee_table: [1.0, 0.4, 0.6],
+      floor_lamp: [0.3, 1.5, 0.3],
+      shelving: [1.0, 1.8, 0.3],
+      side_table: [0.5, 0.5, 0.5],
+      rug: [2.0, 0.02, 3.0],
+    };
+
+    const colors: Record<string, number> = {
+      sofa: 0x8b7355,
+      tv_console: 0x654321,
+      coffee_table: 0xdeb887,
+      floor_lamp: 0x2c2c2c,
+      shelving: 0xa0522d,
+      side_table: 0xd2691e,
+      rug: 0xbc8f8f,
+    };
+
+    const size = sizes[obj.id] || [1, 1, 1];
+    const color = colors[obj.id] || 0x808080;
+
+    const geometry = new THREE.BoxGeometry(...size);
+    const material = new THREE.MeshStandardMaterial({ color });
+    const mesh = new THREE.Mesh(geometry, material);
+
+    mesh.position.set(position.x, size[1] / 2, position.z);
+    mesh.rotation.y = position.rotation;
+
+    scene.add(mesh);
+  };
+
+  // Calculate furniture positions based on scene graph
+  const calculatePositions = useCallback((
+    room: SceneGraph["room"],
+    objects: SceneGraphObject[]
+  ): Array<{ x: number; z: number; rotation: number }> => {
+    const { width, depth } = room;
+
+    return objects.map((obj) => {
+      let x = 0;
+      let z = 0;
+      let rotation = 0;
+
+      if (obj.wall) {
+        const wallOffset = obj.id === "shelving" ? 0.4 : 0.3;
+        switch (obj.wall) {
+          case "north": z = -depth / 2 + wallOffset; break;
+          case "south": z = depth / 2 - wallOffset; rotation = Math.PI; break;
+          case "east": x = width / 2 - wallOffset; rotation = -Math.PI / 2; break;
+          case "west": x = -width / 2 + wallOffset; rotation = Math.PI / 2; break;
+        }
+      } else if (obj.position) {
+        switch (obj.position) {
+          case "center": x = 0; z = 0.5; break;
+          case "back_left": x = -width / 4; z = -depth / 4; break;
+          case "back_right": x = width / 4; z = -depth / 4; break;
+          case "front_left": x = -width / 4; z = depth / 4; break;
+          case "front_right": x = width / 4; z = depth / 4; break;
+        }
+      }
+
+      return { x, z, rotation };
+    });
+  }, []);
+
+  // Build 3D scene with actual GLB models
+  const buildRoom = useCallback(async () => {
+    if (!sceneRef.current || !sceneGraph) return;
+
+    const scene = sceneRef.current;
+    const { room, objects } = sceneGraph;
+
+    setTotalModels(objects.length);
+    setLoadedCount(0);
+
+    // Add a subtle floor grid for reference
+    const gridHelper = new THREE.GridHelper(
+      Math.max(room.width, room.depth),
+      10,
+      0x444444,
+      0x222222
+    );
+    gridHelper.material.opacity = 0.3;
+    gridHelper.material.transparent = true;
+    scene.add(gridHelper);
+
+    // Calculate positions for all furniture
+    const positions = calculatePositions(room, objects);
+
+    // Load all furniture models
+    console.log(`[AR] Loading ${objects.length} furniture items...`);
+    for (let i = 0; i < objects.length; i++) {
+      setStatusMessage(`Loading ${objects[i].id} (${i + 1}/${objects.length})`);
+      await loadModel(scene, objects[i], positions[i]);
+      setLoadedCount(i + 1);
+    }
+
+    console.log("[AR] Scene built with", scene.children.length, "objects");
+  }, [sceneGraph, calculatePositions, loadModel]);
+
+  // Handle device orientation
+  const handleDeviceOrientation = useCallback((event: DeviceOrientationEvent) => {
+    if (!cameraRef.current) return;
+
+    const alpha = event.alpha || 0; // Z-axis rotation (compass)
+    const beta = event.beta || 0;   // X-axis rotation (front/back tilt)
+    const gamma = event.gamma || 0; // Y-axis rotation (left/right tilt)
+
+    // Convert to radians
+    const alphaRad = THREE.MathUtils.degToRad(alpha - calibrationOffsetRef.current);
+    const betaRad = THREE.MathUtils.degToRad(beta);
+    const gammaRad = THREE.MathUtils.degToRad(gamma);
+
+    // Set camera rotation using Euler angles (YXZ order for device orientation)
+    const euler = new THREE.Euler(betaRad, alphaRad, -gammaRad, "YXZ");
+    cameraRef.current.quaternion.setFromEuler(euler);
+  }, []);
+
+  // Start camera
+  const startCamera = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: "environment",
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+        },
+      });
+
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        videoStreamRef.current = stream;
+      }
+    } catch (err) {
+      console.error("Camera error:", err);
+      throw new Error("Could not access camera");
+    }
+  };
+
+  // Request permissions and start AR
+  const startAR = async () => {
+    setState("requesting");
+    setStatusMessage("Requesting permissions...");
+
+    try {
+      // Request motion permission (iOS 13+)
+      if (
+        typeof DeviceOrientationEvent !== "undefined" &&
+        typeof (DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> }).requestPermission === "function"
+      ) {
+        const permission = await (DeviceOrientationEvent as unknown as { requestPermission: () => Promise<string> }).requestPermission();
+        if (permission !== "granted") {
+          throw new Error("Motion permission denied");
+        }
+      }
+
+      // Start camera
+      await startCamera();
+
+      // Initialize scene
+      initScene();
+
+      // Build room
+      await buildRoom();
+
+      // Start listening to device orientation
+      window.addEventListener("deviceorientation", handleDeviceOrientation);
+
+      // Start render loop
+      const animate = () => {
+        animationFrameRef.current = requestAnimationFrame(animate);
+        if (rendererRef.current && sceneRef.current && cameraRef.current) {
+          rendererRef.current.render(sceneRef.current, cameraRef.current);
+        }
+      };
+      animate();
+
+      setState("calibrating");
+      setStatusMessage("Point phone at room center, then tap Calibrate");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to start AR");
+      setState("error");
+    }
+  };
+
+  // Calibrate orientation
+  const calibrate = () => {
+    // Get current alpha (compass heading) as offset
+    const handler = (event: DeviceOrientationEvent) => {
+      calibrationOffsetRef.current = event.alpha || 0;
+      window.removeEventListener("deviceorientation", handler);
+    };
+    window.addEventListener("deviceorientation", handler, { once: true });
+
+    setState("viewing");
+    setStatusMessage("Future View Active");
+  };
+
+  // Cleanup on unmount
+  useEffect(() => {
+    return () => {
+      if (animationFrameRef.current) {
+        cancelAnimationFrame(animationFrameRef.current);
+      }
+      if (videoStreamRef.current) {
+        videoStreamRef.current.getTracks().forEach((track) => track.stop());
+      }
+      window.removeEventListener("deviceorientation", handleDeviceOrientation);
+    };
+  }, [handleDeviceOrientation]);
+
+  // Handle window resize
+  useEffect(() => {
+    const handleResize = () => {
+      if (cameraRef.current && rendererRef.current) {
+        cameraRef.current.aspect = window.innerWidth / window.innerHeight;
+        cameraRef.current.updateProjectionMatrix();
+        rendererRef.current.setSize(window.innerWidth, window.innerHeight);
+      }
+    };
+
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, []);
+
+  if (!sessionId) {
+    return (
+      <div className="fixed inset-0 bg-black flex items-center justify-center p-6">
+        <div className="text-center text-white">
+          <p className="text-xl mb-4">No session found</p>
+          <p className="text-zinc-400 text-sm">Scan a QR code from the 3D Room View</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!session) {
+    return (
+      <div className="fixed inset-0 bg-black flex items-center justify-center">
+        <div className="animate-pulse text-white">Loading room...</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="fixed inset-0 bg-black overflow-hidden touch-none">
+      {/* Camera video feed - z-index 1 */}
+      <video
+        ref={videoRef}
+        className="fixed inset-0 w-full h-full object-cover"
+        playsInline
+        autoPlay
+        muted
+        style={{
+          display: state === "viewing" || state === "calibrating" ? "block" : "none",
+          zIndex: 1,
+        }}
+      />
+
+      {/* 3D Canvas overlay - z-index 2, on top of video */}
+      <canvas
+        ref={canvasRef}
+        className="fixed inset-0 w-full h-full"
+        style={{
+          display: state === "viewing" || state === "calibrating" ? "block" : "none",
+          zIndex: 2,
+          pointerEvents: "none",
+        }}
+      />
+
+      {/* Welcome Screen */}
+      {state === "welcome" && (
+        <div className="fixed inset-0 bg-gradient-to-br from-purple-600 to-indigo-800 flex flex-col items-center justify-center p-8 text-center text-white">
+          <h1 className="text-4xl font-bold mb-4">ROOMTHINK</h1>
+          <p className="text-lg opacity-90 mb-2">Future View</p>
+          <p className="text-sm opacity-70 mb-8">
+            Experience your renovated room at real scale
+          </p>
+          <div className="bg-white/10 rounded-xl p-4 mb-8 max-w-xs">
+            <p className="text-sm">
+              Room: {sceneGraph?.room.width.toFixed(1)}m x {sceneGraph?.room.depth.toFixed(1)}m
+            </p>
+            <p className="text-sm opacity-70">
+              {sceneGraph?.objects.length || 0} furniture items
+            </p>
+          </div>
+          <button
+            onClick={startAR}
+            className="bg-white text-purple-700 font-semibold px-8 py-4 rounded-full text-lg shadow-lg active:scale-95 transition-transform"
+          >
+            Start AR Experience
+          </button>
+        </div>
+      )}
+
+      {/* Requesting permissions / Loading models */}
+      {state === "requesting" && (
+        <div className="fixed inset-0 bg-black/80 flex flex-col items-center justify-center p-8 text-center text-white">
+          <div className="w-12 h-12 border-4 border-purple-500 border-t-transparent rounded-full animate-spin mb-6" />
+          <p className="text-lg">{statusMessage}</p>
+          {totalModels > 0 && (
+            <div className="mt-4 w-64">
+              <div className="h-2 bg-white/20 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-purple-500 transition-all duration-300"
+                  style={{ width: `${(loadedCount / totalModels) * 100}%` }}
+                />
+              </div>
+              <p className="text-xs text-white/60 mt-2">
+                {loadedCount} / {totalModels} models loaded
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Error */}
+      {state === "error" && (
+        <div className="fixed inset-0 bg-black flex flex-col items-center justify-center p-8 text-center text-white">
+          <div className="w-16 h-16 bg-red-500/20 rounded-full flex items-center justify-center mb-6">
+            <svg className="w-8 h-8 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </div>
+          <p className="text-lg text-red-400 mb-2">Error</p>
+          <p className="text-sm text-zinc-400 mb-6">{error}</p>
+          <button
+            onClick={() => setState("welcome")}
+            className="bg-purple-600 text-white px-6 py-3 rounded-full"
+          >
+            Try Again
+          </button>
+        </div>
+      )}
+
+      {/* UI Overlay for calibrating/viewing */}
+      {(state === "calibrating" || state === "viewing") && (
+        <>
+          {/* Top bar */}
+          <div className="fixed top-0 left-0 right-0 p-4 bg-gradient-to-b from-black/70 to-transparent">
+            <div className="flex items-center justify-between">
+              <span className="text-white font-semibold">ROOMTHINK</span>
+              <span className="bg-purple-500/80 text-white text-xs px-3 py-1 rounded-full">
+                {statusMessage}
+              </span>
+            </div>
+          </div>
+
+          {/* Calibration crosshair */}
+          {state === "calibrating" && (
+            <div className="fixed inset-0 flex items-center justify-center pointer-events-none">
+              <div className="w-16 h-16 relative">
+                <div className="absolute inset-0 border-2 border-green-400 rounded-full animate-pulse" />
+                <div className="absolute top-1/2 left-0 right-0 h-0.5 bg-green-400" />
+                <div className="absolute left-1/2 top-0 bottom-0 w-0.5 bg-green-400" />
+              </div>
+            </div>
+          )}
+
+          {/* Bottom controls */}
+          <div className="fixed bottom-0 left-0 right-0 p-6 bg-gradient-to-t from-black/70 to-transparent">
+            {state === "calibrating" && (
+              <button
+                onClick={calibrate}
+                className="w-full bg-green-500 text-white font-semibold py-4 rounded-xl active:scale-98 transition-transform"
+              >
+                Set Anchor Point
+              </button>
+            )}
+            {state === "viewing" && (
+              <button
+                onClick={() => window.location.reload()}
+                className="w-full bg-white/20 text-white font-medium py-4 rounded-xl border border-white/30"
+              >
+                Exit Future View
+              </button>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+export default function MobileARPage(): React.ReactElement {
+  return (
+    <Suspense
+      fallback={
+        <div className="fixed inset-0 bg-black flex items-center justify-center">
+          <div className="animate-pulse text-white">Loading...</div>
+        </div>
+      }
+    >
+      <MobileARContent />
+    </Suspense>
+  );
+}

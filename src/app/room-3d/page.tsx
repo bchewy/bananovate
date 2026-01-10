@@ -8,7 +8,8 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import { Room3DViewer } from "@/components/room-3d-viewer";
 import { validateSceneGraph } from "@/lib/scene-graph-builder";
 import type { SceneGraph, FloorPoint, SceneGraphObject } from "@/lib/scene-graph-builder";
-import type { ScaledMeasurements, Keyframe, CustomShape } from "@/lib/types";
+import type { ScaledMeasurements, Keyframe, CustomShape, RoomConcept, FurniturePlacement } from "@/lib/types";
+import { QRCodeSVG } from "qrcode.react";
 
 interface MakeoverImage {
   keyframeIndex: number;
@@ -17,78 +18,14 @@ interface MakeoverImage {
   imageUrl?: string;
 }
 
-function detectCorners(
-  points: Array<{ x: number; y: number }>,
-  angleThreshold: number = 25
-): Array<{ x: number; y: number }> {
-  if (points.length < 5) return points;
-
-  const corners: Array<{ x: number; y: number }> = [];
-  const windowSize = Math.max(3, Math.floor(points.length / 30));
-
-  corners.push(points[0]);
-
-  for (let i = windowSize; i < points.length - windowSize; i++) {
-    const prev = points[i - windowSize];
-    const curr = points[i];
-    const next = points[i + windowSize];
-
-    const angle1 = Math.atan2(curr.y - prev.y, curr.x - prev.x);
-    const angle2 = Math.atan2(next.y - curr.y, next.x - curr.x);
-
-    let angleDiff = Math.abs(angle2 - angle1) * (180 / Math.PI);
-    if (angleDiff > 180) angleDiff = 360 - angleDiff;
-
-    if (angleDiff > angleThreshold) {
-      const lastCorner = corners[corners.length - 1];
-      const dist = Math.sqrt((curr.x - lastCorner.x) ** 2 + (curr.y - lastCorner.y) ** 2);
-      if (dist > 15) {
-        corners.push(curr);
-      }
-    }
-  }
-
-  if (corners.length < 3) {
-    const step = Math.floor(points.length / 4);
-    return [
-      points[0],
-      points[step],
-      points[step * 2],
-      points[step * 3],
-    ].filter(Boolean);
-  }
-
-  return corners;
-}
-
-function convertCustomShapeToPolygon(
-  customShape: CustomShape,
-  roomWidth: number,
-  roomDepth: number
-): FloorPoint[] {
-  const { points } = customShape;
-  if (points.length < 3) return [];
-
-  const corners = detectCorners(points);
-  if (corners.length < 3) return [];
-
-  let minX = Infinity, maxX = -Infinity;
-  let minY = Infinity, maxY = -Infinity;
-  for (const p of corners) {
-    minX = Math.min(minX, p.x);
-    maxX = Math.max(maxX, p.x);
-    minY = Math.min(minY, p.y);
-    maxY = Math.max(maxY, p.y);
-  }
-
-  const shapeWidth = maxX - minX;
-  const shapeHeight = maxY - minY;
-  if (shapeWidth === 0 || shapeHeight === 0) return [];
-
-  return corners.map((p) => ({
-    x: ((p.x - minX) / shapeWidth - 0.5) * roomWidth,
-    z: ((p.y - minY) / shapeHeight - 0.5) * roomDepth,
-  }));
+interface RoomColors {
+  walls: {
+    primary: string;
+    secondary?: string | null;
+  };
+  ceiling: string;
+  floor: string;
+  accent?: string | null;
 }
 
 function generateLShapedPolygon(width: number, depth: number): FloorPoint[] {
@@ -109,21 +46,9 @@ function enrichSceneGraphWithFloorPolygon(
 ): SceneGraph {
   const { width, depth } = graph.room;
 
-  if (measurements.layoutType === "custom" && measurements.customShape) {
-    const floorPolygon = convertCustomShapeToPolygon(
-      measurements.customShape,
-      width,
-      depth
-    );
-
-    if (floorPolygon.length >= 3) {
-      return {
-        ...graph,
-        room: { ...graph.room, floorPolygon },
-      };
-    }
-  }
-
+  // Only use custom floor polygon for explicitly L-shaped rooms
+  // For all other cases (including "custom"), use simple rectangular walls
+  // This prevents weird wall angles from imperfect scan data
   if (measurements.layoutType === "l-shaped") {
     return {
       ...graph,
@@ -134,6 +59,8 @@ function enrichSceneGraphWithFloorPolygon(
     };
   }
 
+  // For rectangular and custom layouts, don't add a floor polygon
+  // The viewer will create simple rectangular walls automatically
   return graph;
 }
 
@@ -144,6 +71,50 @@ interface ProgressStep {
   progress: number;
   glbUrl?: string;
   success?: boolean;
+}
+
+// Convert RoomConcept to SceneGraph (avoids re-analyzing the image)
+function roomConceptToSceneGraph(concept: RoomConcept): SceneGraph {
+  const objects: SceneGraphObject[] = concept.furniture.map((f: FurniturePlacement) => {
+    // Map position coordinates to position names
+    let position: string;
+    const { x, z } = f.position;
+
+    if (Math.abs(x) < 0.3 && Math.abs(z) < 0.3) {
+      position = "center";
+    } else if (x < -0.3 && z < -0.3) {
+      position = "back_left";
+    } else if (x > 0.3 && z < -0.3) {
+      position = "back_right";
+    } else if (x < -0.3 && z > 0.3) {
+      position = "front_left";
+    } else if (x > 0.3 && z > 0.3) {
+      position = "front_right";
+    } else {
+      position = "center";
+    }
+
+    return {
+      id: f.id,
+      variant: f.variant,
+      material: f.material,
+      position,
+      wall: f.primaryWall,
+    };
+  });
+
+  return {
+    room: {
+      width: concept.roomDimensions.widthM,
+      depth: concept.roomDimensions.depthM,
+      height: concept.roomDimensions.heightM,
+    },
+    style: concept.style,
+    layout: "layout_a",
+    constraints: [],
+    objects,
+    budget: 5000,
+  };
 }
 
 const STEP_LABELS = [
@@ -165,6 +136,7 @@ const POSITION_OPTIONS = [
   { value: "front_right", label: "Front Right" },
 ];
 
+
 function Room3DContent(): React.ReactElement {
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -172,6 +144,7 @@ function Room3DContent(): React.ReactElement {
   const forceRegenerate = searchParams.get("regenerate") === "true";
 
   const [sceneGraph, setSceneGraph] = useState<SceneGraph | null>(null);
+  const [roomColors, setRoomColors] = useState<RoomColors | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hasRegenerated, setHasRegenerated] = useState(false);
@@ -191,12 +164,41 @@ function Room3DContent(): React.ReactElement {
 
   const generateUploadUrl = useMutation(api.storage.generateUploadUrl);
 
+  // AR QR Code State
+  const [showARModal, setShowARModal] = useState(false);
+  const [arUrl, setArUrl] = useState<string | null>(null);
+  const [arStatus, setArStatus] = useState<"idle" | "loading" | "running" | "error">("idle");
+  const [arError, setArError] = useState<string | null>(null);
+
   const session = useQuery(
     api.sessions.getWithUrls,
     sessionIdParam ? { id: sessionIdParam as Id<"sessions"> } : "skip"
   );
 
   const setSceneGraphMutation = useMutation(api.sessions.setSceneGraph);
+
+  const extractRoomColors = useCallback(async (
+    imageBase64: string
+  ): Promise<RoomColors | null> => {
+    try {
+      const response = await fetch("/api/extract-room-colors", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ imageBase64 }),
+      });
+
+      if (!response.ok) {
+        console.warn("[Room3D] Failed to extract room colors");
+        return null;
+      }
+
+      const data = await response.json();
+      return data.colors;
+    } catch (err) {
+      console.warn("[Room3D] Color extraction error:", err);
+      return null;
+    }
+  }, []);
 
   const generateSceneGraph = useCallback(async (
     makeoverImage: string,
@@ -413,6 +415,45 @@ function Room3DContent(): React.ReactElement {
     }
   };
 
+  // AR QR Code: Check/Start tunnel
+  const handleOpenARModal = async () => {
+    setShowARModal(true);
+    setArStatus("loading");
+    setArError(null);
+
+    const sessionParam = sessionIdParam ? `?session=${sessionIdParam}` : "";
+
+    try {
+      // First check if tunnel is already running
+      const checkResponse = await fetch(`/api/ar-tunnel${sessionParam}`);
+      const checkData = await checkResponse.json();
+
+      if (checkData.url) {
+        setArUrl(checkData.url);
+        setArStatus("running");
+        return;
+      }
+
+      // If not running, start it
+      const startResponse = await fetch(`/api/ar-tunnel${sessionParam}`, { method: "POST" });
+      const startData = await startResponse.json();
+
+      if (startData.error) {
+        setArError(startData.message || startData.error);
+        setArStatus("error");
+        return;
+      }
+
+      if (startData.url) {
+        setArUrl(startData.url);
+        setArStatus("running");
+      }
+    } catch (err) {
+      setArError(err instanceof Error ? err.message : "Failed to connect");
+      setArStatus("error");
+    }
+  };
+
   // Add generated asset to scene
   const handleAddToScene = async () => {
     if (!generatedGlbUrl || !sceneGraph) return;
@@ -455,7 +496,9 @@ function Room3DContent(): React.ReactElement {
     const shouldUseCache = !forceRegenerate || hasRegenerated;
 
     const measurements = session.scaledMeasurements as ScaledMeasurements | undefined;
+    const roomConcept = session.roomConcept as RoomConcept | undefined;
 
+    // Check for stored scene graph first
     if (session.sceneGraph && shouldUseCache) {
       const storedGraph = session.sceneGraph as SceneGraph;
       const validation = validateSceneGraph(storedGraph);
@@ -468,6 +511,41 @@ function Room3DContent(): React.ReactElement {
         return;
       }
       console.warn("[Room3D] Stored scene graph invalid, regenerating");
+    }
+
+    // If we have a RoomConcept, use it directly instead of re-analyzing the image
+    if (roomConcept && measurements) {
+      console.log("[Room3D] Using RoomConcept to build scene graph");
+      const conceptGraph = roomConceptToSceneGraph(roomConcept);
+      const enrichedGraph = enrichSceneGraphWithFloorPolygon(conceptGraph, measurements);
+      const validation = validateSceneGraph(enrichedGraph);
+
+      if (validation.valid) {
+        setSceneGraph(enrichedGraph);
+
+        // Also extract colors from the concept
+        if (roomConcept.colors) {
+          setRoomColors({
+            walls: {
+              primary: roomConcept.colors.wallPrimary,
+              secondary: roomConcept.colors.wallAccent,
+            },
+            ceiling: roomConcept.colors.ceiling,
+            floor: roomConcept.colors.floor,
+            accent: roomConcept.colors.fabricPrimary,
+          });
+        }
+
+        // Save to session
+        if (sessionIdParam) {
+          setSceneGraphMutation({
+            id: sessionIdParam as Id<"sessions">,
+            sceneGraph: enrichedGraph,
+          });
+        }
+        return;
+      }
+      console.warn("[Room3D] RoomConcept scene graph invalid, falling back to image analysis");
     }
 
     if (forceRegenerate && !hasRegenerated) {
@@ -519,14 +597,22 @@ function Room3DContent(): React.ReactElement {
       throw new Error("No image available");
     };
 
+    // Get image and run scene graph generation and color extraction in parallel
     getImageBase64()
-      .then((imageBase64) => generateSceneGraph(imageBase64, measurements, style))
-      .then(async (graph) => {
+      .then((imageBase64) => Promise.all([
+        generateSceneGraph(imageBase64, measurements, style),
+        extractRoomColors(imageBase64),
+      ]))
+      .then(async ([graph, colors]) => {
         if (graph) {
           const validation = validateSceneGraph(graph);
           if (validation.valid) {
             const enrichedGraph = enrichSceneGraphWithFloorPolygon(graph, measurements);
             setSceneGraph(enrichedGraph);
+            if (colors) {
+              setRoomColors(colors);
+              console.log("[Room3D] Extracted room colors:", colors);
+            }
             if (sessionIdParam) {
               await setSceneGraphMutation({
                 id: sessionIdParam as Id<"sessions">,
@@ -546,7 +632,7 @@ function Room3DContent(): React.ReactElement {
       .finally(() => {
         setIsGenerating(false);
       });
-  }, [session, isGenerating, sceneGraph, generateSceneGraph, sessionIdParam, setSceneGraphMutation, forceRegenerate, hasRegenerated]);
+  }, [session, isGenerating, sceneGraph, generateSceneGraph, extractRoomColors, sessionIdParam, setSceneGraphMutation, forceRegenerate, hasRegenerated]);
 
   if (!sessionIdParam) {
     return (
@@ -633,6 +719,15 @@ function Room3DContent(): React.ReactElement {
         </div>
         <div className="flex items-center gap-3">
           <button
+            onClick={handleOpenARModal}
+            className="rounded-full bg-purple-600 px-4 py-2 text-sm text-white hover:bg-purple-700 flex items-center gap-2"
+          >
+            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z" />
+            </svg>
+            View in AR
+          </button>
+          <button
             onClick={() => setShowAssetHunter(true)}
             className="rounded-full bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700 flex items-center gap-2"
           >
@@ -660,7 +755,7 @@ function Room3DContent(): React.ReactElement {
       </header>
 
       <div className="flex-1 relative min-h-0">
-        <Room3DViewer sceneGraph={sceneGraph} className="absolute inset-0" />
+        <Room3DViewer sceneGraph={sceneGraph} roomColors={roomColors} className="absolute inset-0" />
       </div>
 
       <footer className="flex-shrink-0 bg-black/50 backdrop-blur-sm p-4 z-10">
@@ -1010,6 +1105,104 @@ function Room3DContent(): React.ReactElement {
                       </div>
                     </div>
                   )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* AR QR Code Modal */}
+      {showARModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center">
+          {/* Backdrop */}
+          <div
+            className="absolute inset-0 bg-black/70 backdrop-blur-sm"
+            onClick={() => setShowARModal(false)}
+          />
+
+          {/* Modal */}
+          <div className="relative bg-zinc-900 rounded-2xl border border-zinc-800 shadow-2xl p-6 max-w-sm w-full mx-4">
+            {/* Close button */}
+            <button
+              onClick={() => setShowARModal(false)}
+              className="absolute top-4 right-4 p-2 text-zinc-400 hover:text-white rounded-lg hover:bg-zinc-800"
+            >
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+
+            <div className="text-center">
+              <h2 className="text-xl font-bold text-white mb-2">View in AR</h2>
+              <p className="text-sm text-zinc-400 mb-6">
+                Scan the QR code with your phone to experience the room in AR
+              </p>
+
+              {/* Loading State */}
+              {arStatus === "loading" && (
+                <div className="py-12">
+                  <div className="w-12 h-12 border-3 border-purple-500 border-t-transparent rounded-full animate-spin mx-auto mb-4" />
+                  <p className="text-zinc-400">Starting AR tunnel...</p>
+                </div>
+              )}
+
+              {/* Error State */}
+              {arStatus === "error" && (
+                <div className="py-8">
+                  <div className="w-16 h-16 bg-red-500/20 rounded-full flex items-center justify-center mx-auto mb-4">
+                    <svg className="w-8 h-8 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
+                  </div>
+                  <p className="text-red-400 font-medium mb-2">Could not start AR tunnel</p>
+                  <p className="text-zinc-500 text-sm mb-4">{arError}</p>
+                  <div className="bg-zinc-800 rounded-lg p-4 text-left">
+                    <p className="text-zinc-300 text-sm font-medium mb-2">To use AR manually:</p>
+                    <code className="text-xs text-purple-400 block">cd kaelan && ./ngrok http 3000</code>
+                  </div>
+                  <button
+                    onClick={handleOpenARModal}
+                    className="mt-4 px-4 py-2 bg-purple-600 text-white rounded-lg text-sm hover:bg-purple-700"
+                  >
+                    Try Again
+                  </button>
+                </div>
+              )}
+
+              {/* Success State with QR Code */}
+              {arStatus === "running" && arUrl && (
+                <div className="space-y-4">
+                  <div className="bg-white p-4 rounded-xl inline-block">
+                    <QRCodeSVG
+                      value={arUrl}
+                      size={200}
+                      level="M"
+                      includeMargin={false}
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <p className="text-zinc-300 text-sm font-medium">Or open this URL on your phone:</p>
+                    <div className="bg-zinc-800 rounded-lg px-3 py-2 flex items-center gap-2">
+                      <code className="text-purple-400 text-xs flex-1 truncate">{arUrl}</code>
+                      <button
+                        onClick={() => navigator.clipboard.writeText(arUrl)}
+                        className="text-zinc-400 hover:text-white p-1"
+                        title="Copy URL"
+                      >
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="pt-4 border-t border-zinc-800">
+                    <p className="text-zinc-500 text-xs">
+                      Point your phone at where you want the room to appear, then tap &quot;Set Anchor&quot; to calibrate
+                    </p>
+                  </div>
                 </div>
               )}
             </div>

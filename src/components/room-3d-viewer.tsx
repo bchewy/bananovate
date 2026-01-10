@@ -73,14 +73,29 @@ const MATERIAL_LIBRARY: Record<string, THREE.MeshStandardMaterialParameters> = {
   white: { color: 0xffffff, roughness: 0.8, metalness: 0.0 },
 };
 
+interface RoomColors {
+  walls: {
+    primary: string;
+    secondary?: string | null;
+  };
+  ceiling: string;
+  floor: string;
+  accent?: string | null;
+}
+
 interface Room3DViewerProps {
   sceneGraph: SceneGraph;
   className?: string;
+  roomColors?: RoomColors | null;
+  /** When true, shows ceiling and back wall for enclosed mobile view */
+  enclosedView?: boolean;
 }
 
 export function Room3DViewer({
   sceneGraph,
   className = "",
+  roomColors,
+  enclosedView = false,
 }: Room3DViewerProps): React.ReactElement {
   const containerRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -193,7 +208,7 @@ export function Room3DViewer({
       clearRoomObjects(sceneRef.current);
       renderScene(sceneRef.current, sceneGraph);
     }
-  }, [sceneGraph]);
+  }, [sceneGraph, roomColors]);
 
   async function renderScene(
     scene: THREE.Scene,
@@ -202,7 +217,7 @@ export function Room3DViewer({
     setIsLoading(true);
     setLoadingStatus("Creating room...");
 
-    createRoom(scene, graph.room);
+    createRoom(scene, graph.room, roomColors, enclosedView);
 
     setLoadingStatus("Loading furniture...");
     await placeFurniture(scene, graph);
@@ -222,24 +237,49 @@ export function Room3DViewer({
 
   function createRoom(
     scene: THREE.Scene,
-    roomSpec: SceneGraph["room"]
+    roomSpec: SceneGraph["room"],
+    colors?: RoomColors | null,
+    enclosed?: boolean
   ): void {
     const { width, depth, height, floorPolygon } = roomSpec;
 
+    // Parse colors from hex or use defaults
+    const floorColor = colors?.floor ? parseInt(colors.floor.replace("#", ""), 16) : 0xe8e4d9;
+    const wallColor = colors?.walls?.primary ? parseInt(colors.walls.primary.replace("#", ""), 16) : 0xffffff;
+    const ceilingColor = colors?.ceiling ? parseInt(colors.ceiling.replace("#", ""), 16) : 0xfafafa;
+
     const floorMaterial = new THREE.MeshStandardMaterial({
-      color: 0xe8e4d9,
+      color: floorColor,
       roughness: 0.8,
       metalness: 0.0,
     });
 
     const wallMaterial = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
+      color: wallColor,
       roughness: 0.9,
       metalness: 0.0,
       side: THREE.DoubleSide,
     });
 
+    // Only add ceiling in enclosed view (mobile future view)
+    if (enclosed) {
+      const ceilingGeometry = new THREE.PlaneGeometry(width, depth);
+      const ceilingMaterial = new THREE.MeshStandardMaterial({
+        color: ceilingColor,
+        roughness: 0.9,
+        metalness: 0.0,
+        side: THREE.DoubleSide,
+      });
+      const ceiling = new THREE.Mesh(ceilingGeometry, ceilingMaterial);
+      ceiling.rotation.x = Math.PI / 2;
+      ceiling.position.y = height;
+      ceiling.receiveShadow = true;
+      ceiling.userData.isRoomObject = true;
+      scene.add(ceiling);
+    }
+
     if (floorPolygon && floorPolygon.length >= 3) {
+      // Custom floor polygon shape
       const shape = new THREE.Shape();
       shape.moveTo(floorPolygon[0].x, floorPolygon[0].z);
       for (let i = 1; i < floorPolygon.length; i++) {
@@ -255,6 +295,7 @@ export function Room3DViewer({
       floor.userData.isRoomObject = true;
       scene.add(floor);
 
+      // Create walls along the floor polygon edges
       for (let i = 0; i < floorPolygon.length; i++) {
         const p1 = floorPolygon[i];
         const p2 = floorPolygon[(i + 1) % floorPolygon.length];
@@ -284,6 +325,7 @@ export function Room3DViewer({
         scene.add(wall);
       }
     } else {
+      // Standard rectangular room
       const floorGeometry = new THREE.PlaneGeometry(width, depth);
       const floor = new THREE.Mesh(floorGeometry, floorMaterial);
       floor.rotation.x = -Math.PI / 2;
@@ -292,15 +334,19 @@ export function Room3DViewer({
       floor.userData.isRoomObject = true;
       scene.add(floor);
 
-      const backWall = new THREE.Mesh(
-        new THREE.PlaneGeometry(width, height),
-        wallMaterial
-      );
-      backWall.position.set(0, height / 2, -depth / 2);
-      backWall.receiveShadow = true;
-      backWall.userData.isRoomObject = true;
-      scene.add(backWall);
+      // Back wall (only in enclosed view or always for standard room)
+      if (enclosed) {
+        const backWall = new THREE.Mesh(
+          new THREE.PlaneGeometry(width, height),
+          wallMaterial
+        );
+        backWall.position.set(0, height / 2, -depth / 2);
+        backWall.receiveShadow = true;
+        backWall.userData.isRoomObject = true;
+        scene.add(backWall);
+      }
 
+      // Left wall
       const leftWall = new THREE.Mesh(
         new THREE.PlaneGeometry(depth, height),
         wallMaterial
@@ -311,6 +357,7 @@ export function Room3DViewer({
       leftWall.userData.isRoomObject = true;
       scene.add(leftWall);
 
+      // Right wall
       const rightWall = new THREE.Mesh(
         new THREE.PlaneGeometry(depth, height),
         wallMaterial

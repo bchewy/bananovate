@@ -99,15 +99,17 @@ export class RoomRenderer {
 
   /**
    * Render a complete scene from scene graph
+   * @param {Object} sceneGraph - The scene graph JSON
+   * @param {Object} roomColors - Optional colors extracted from 2D image
    */
-  async renderScene(sceneGraph) {
+  async renderScene(sceneGraph, roomColors = null) {
     console.log('Rendering scene from graph:', sceneGraph);
 
     // Clear existing scene objects (keep lights and camera)
     this.clearScene();
 
-    // Create room shell
-    this.createRoom(sceneGraph.room);
+    // Create room shell with colors from 2D image
+    this.createRoom(sceneGraph.room, roomColors);
 
     // Load and place furniture
     await this.placeFurniture(sceneGraph);
@@ -125,13 +127,17 @@ export class RoomRenderer {
     objectsToRemove.forEach(obj => this.scene.remove(obj));
   }
 
-  createRoom(roomSpec) {
+  createRoom(roomSpec, roomColors = null) {
     const { width, depth, height } = roomSpec;
+
+    // Parse colors from hex or use defaults
+    const floorColor = roomColors?.floor ? parseInt(roomColors.floor.replace("#", ""), 16) : 0xe8e4d9;
+    const ceilingColor = roomColors?.ceiling ? parseInt(roomColors.ceiling.replace("#", ""), 16) : 0xfafafa;
 
     // Create floor
     const floorGeometry = new THREE.PlaneGeometry(width, depth);
     const floorMaterial = new THREE.MeshStandardMaterial({
-      color: 0xe8e4d9,
+      color: floorColor,
       roughness: 0.8,
       metalness: 0.0
     });
@@ -142,15 +148,32 @@ export class RoomRenderer {
     floor.userData.isRoomObject = true;
     this.scene.add(floor);
 
+    // Create ceiling
+    const ceilingGeometry = new THREE.PlaneGeometry(width, depth);
+    const ceilingMaterial = new THREE.MeshStandardMaterial({
+      color: ceilingColor,
+      roughness: 0.9,
+      metalness: 0.0,
+      side: THREE.DoubleSide
+    });
+    const ceiling = new THREE.Mesh(ceilingGeometry, ceilingMaterial);
+    ceiling.rotation.x = Math.PI / 2;
+    ceiling.position.y = height;
+    ceiling.receiveShadow = true;
+    ceiling.userData.isRoomObject = true;
+    this.scene.add(ceiling);
+
     // Create walls
-    this.createWalls(width, depth, height);
+    this.createWalls(width, depth, height, roomColors);
 
     console.log(`✓ Room created: ${width}m × ${depth}m × ${height}m`);
   }
 
-  createWalls(width, depth, height) {
+  createWalls(width, depth, height, roomColors = null) {
+    const wallColor = roomColors?.walls?.primary ? parseInt(roomColors.walls.primary.replace("#", ""), 16) : 0xffffff;
+
     const wallMaterial = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
+      color: wallColor,
       roughness: 0.9,
       metalness: 0.0,
       side: THREE.DoubleSide
