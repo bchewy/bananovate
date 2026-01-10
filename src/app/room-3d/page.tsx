@@ -178,13 +178,18 @@ function Room3DContent(): React.ReactElement {
 
   // Asset Hunter State
   const [showAssetHunter, setShowAssetHunter] = useState(false);
+  const [assetInputMode, setAssetInputMode] = useState<"url" | "upload">("url");
   const [imageUrl, setImageUrl] = useState("");
   const [assetStatus, setAssetStatus] = useState<"idle" | "processing" | "success" | "error">("idle");
   const [currentStep, setCurrentStep] = useState<ProgressStep | null>(null);
   const [completedSteps, setCompletedSteps] = useState<number[]>([]);
   const [generatedGlbUrl, setGeneratedGlbUrl] = useState<string | null>(null);
   const [selectedPosition, setSelectedPosition] = useState("center");
+  const [isUploadingGlb, setIsUploadingGlb] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const generateUploadUrl = useMutation(api.storage.generateUploadUrl);
 
   const session = useQuery(
     api.sessions.getWithUrls,
@@ -329,6 +334,83 @@ function Room3DContent(): React.ReactElement {
     setAssetStatus("idle");
     setCurrentStep(null);
     setCompletedSteps([]);
+  };
+
+  // Handle GLB file upload
+  const handleGlbUpload = async (file: File) => {
+    if (!file || !file.name.toLowerCase().endsWith(".glb")) {
+      setCurrentStep({
+        step: 0,
+        status: "error",
+        message: "Please select a valid .glb file",
+        progress: 0,
+      });
+      setAssetStatus("error");
+      return;
+    }
+
+    setIsUploadingGlb(true);
+    setAssetStatus("processing");
+    setCurrentStep({
+      step: 1,
+      status: "processing",
+      message: "Uploading GLB file...",
+      progress: 30,
+    });
+
+    try {
+      // Get upload URL from Convex
+      const uploadUrl = await generateUploadUrl();
+
+      // Upload the file
+      setCurrentStep({
+        step: 2,
+        status: "processing",
+        message: "Processing 3D model...",
+        progress: 60,
+      });
+
+      const uploadResponse = await fetch(uploadUrl, {
+        method: "POST",
+        headers: { "Content-Type": "model/gltf-binary" },
+        body: file,
+      });
+
+      if (!uploadResponse.ok) {
+        throw new Error("Failed to upload GLB file");
+      }
+
+      const { storageId } = await uploadResponse.json();
+
+      // Create a blob URL for immediate use
+      // The blob URL works for the current session
+      const blobUrl = URL.createObjectURL(file);
+
+      setCurrentStep({
+        step: 3,
+        status: "complete",
+        message: "GLB model uploaded successfully!",
+        progress: 100,
+        glbUrl: blobUrl,
+      });
+      setCompletedSteps([1, 2, 3]);
+      setGeneratedGlbUrl(blobUrl);
+      setAssetStatus("success");
+
+      // Store the storageId for future reference if needed
+      console.log("[GLB Upload] Stored with ID:", storageId);
+    } catch (error) {
+      console.error("GLB upload error:", error);
+      setCurrentStep({
+        step: 0,
+        status: "error",
+        message: error instanceof Error ? error.message : "Upload failed",
+        progress: 0,
+      });
+      setAssetStatus("error");
+    } finally {
+      setIsUploadingGlb(false);
+    }
   };
 
   // Add generated asset to scene
@@ -617,7 +699,9 @@ function Room3DContent(): React.ReactElement {
             <div className="flex items-center justify-between p-4 border-b border-zinc-800">
               <div>
                 <h2 className="text-lg font-semibold text-white">Add Furniture</h2>
-                <p className="text-sm text-zinc-400">Generate 3D model from image</p>
+                <p className="text-sm text-zinc-400">
+                  {assetInputMode === "url" ? "Generate from image URL" : "Upload GLB model"}
+                </p>
               </div>
               <button
                 onClick={() => {
@@ -635,37 +719,147 @@ function Room3DContent(): React.ReactElement {
 
             {/* Panel Content */}
             <div className="flex-1 overflow-y-auto p-4 space-y-6">
-              {/* Image URL Input */}
-              <div className="space-y-3">
-                <label className="block text-sm font-medium text-zinc-300">
-                  Furniture Image URL
-                </label>
-                <input
-                  type="text"
-                  value={imageUrl}
-                  onChange={(e) => setImageUrl(e.target.value)}
-                  placeholder="https://example.com/furniture.jpg"
+              {/* Tab Buttons */}
+              <div className="flex gap-2 p-1 bg-zinc-800 rounded-xl">
+                <button
+                  onClick={() => {
+                    if (assetStatus !== "processing") {
+                      setAssetInputMode("url");
+                      setAssetStatus("idle");
+                      setCurrentStep(null);
+                      setCompletedSteps([]);
+                      setGeneratedGlbUrl(null);
+                    }
+                  }}
                   disabled={assetStatus === "processing"}
-                  className="w-full px-4 py-3 rounded-xl border border-zinc-700 bg-zinc-800 text-white placeholder-zinc-500 focus:ring-2 focus:ring-blue-500 outline-none transition-all text-sm disabled:opacity-50"
-                />
+                  className={`flex-1 py-2.5 px-4 rounded-lg text-sm font-medium transition-all ${
+                    assetInputMode === "url"
+                      ? "bg-blue-600 text-white"
+                      : "text-zinc-400 hover:text-white hover:bg-zinc-700"
+                  } disabled:opacity-50`}
+                >
+                  Image URL
+                </button>
+                <button
+                  onClick={() => {
+                    if (assetStatus !== "processing") {
+                      setAssetInputMode("upload");
+                      setAssetStatus("idle");
+                      setCurrentStep(null);
+                      setCompletedSteps([]);
+                      setGeneratedGlbUrl(null);
+                      setImageUrl("");
+                    }
+                  }}
+                  disabled={assetStatus === "processing"}
+                  className={`flex-1 py-2.5 px-4 rounded-lg text-sm font-medium transition-all ${
+                    assetInputMode === "upload"
+                      ? "bg-blue-600 text-white"
+                      : "text-zinc-400 hover:text-white hover:bg-zinc-700"
+                  } disabled:opacity-50`}
+                >
+                  Upload GLB
+                </button>
               </div>
 
-              {/* Generate Button */}
-              {assetStatus === "processing" ? (
-                <button
-                  onClick={handleCancelGeneration}
-                  className="w-full py-3 bg-red-600 text-white rounded-xl font-medium hover:bg-red-700 transition-all"
-                >
-                  Cancel Generation
-                </button>
-              ) : (
-                <button
-                  onClick={handleGenerateAsset}
-                  disabled={!imageUrl || assetStatus === "success"}
-                  className="w-full py-3 bg-blue-600 text-white rounded-xl font-medium hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
-                >
-                  Generate 3D Model
-                </button>
+              {/* URL Mode */}
+              {assetInputMode === "url" && (
+                <>
+                  {/* Image URL Input */}
+                  <div className="space-y-3">
+                    <label className="block text-sm font-medium text-zinc-300">
+                      Furniture Image URL
+                    </label>
+                    <input
+                      type="text"
+                      value={imageUrl}
+                      onChange={(e) => setImageUrl(e.target.value)}
+                      placeholder="https://example.com/coffee_table.jpg"
+                      disabled={assetStatus === "processing"}
+                      className="w-full px-4 py-3 rounded-xl border border-zinc-700 bg-zinc-800 text-white placeholder-zinc-500 focus:ring-2 focus:ring-blue-500 outline-none transition-all text-sm disabled:opacity-50"
+                    />
+                    <p className="text-xs text-zinc-500">
+                      Tip: Include furniture type in URL (e.g., sofa, table, lamp) for better detection
+                    </p>
+                  </div>
+
+                  {/* Generate Button */}
+                  {assetStatus === "processing" ? (
+                    <button
+                      onClick={handleCancelGeneration}
+                      className="w-full py-3 bg-red-600 text-white rounded-xl font-medium hover:bg-red-700 transition-all"
+                    >
+                      Cancel Generation
+                    </button>
+                  ) : (
+                    <button
+                      onClick={handleGenerateAsset}
+                      disabled={!imageUrl || assetStatus === "success"}
+                      className="w-full py-3 bg-blue-600 text-white rounded-xl font-medium hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
+                    >
+                      Generate 3D Model
+                    </button>
+                  )}
+                </>
+              )}
+
+              {/* Upload Mode */}
+              {assetInputMode === "upload" && (
+                <>
+                  {/* Hidden file input */}
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".glb"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) handleGlbUpload(file);
+                    }}
+                    className="hidden"
+                  />
+
+                  {/* Drop Zone */}
+                  <div
+                    onClick={() => {
+                      if (assetStatus !== "processing" && assetStatus !== "success") {
+                        fileInputRef.current?.click();
+                      }
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (assetStatus !== "processing" && assetStatus !== "success") {
+                        const file = e.dataTransfer.files?.[0];
+                        if (file) handleGlbUpload(file);
+                      }
+                    }}
+                    className={`border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition-all ${
+                      assetStatus === "processing" || assetStatus === "success"
+                        ? "border-zinc-700 bg-zinc-800/50 opacity-50 cursor-not-allowed"
+                        : "border-zinc-600 hover:border-blue-500 hover:bg-zinc-800/50"
+                    }`}
+                  >
+                    <div className="flex flex-col items-center gap-3">
+                      <div className="w-12 h-12 rounded-full bg-zinc-800 flex items-center justify-center">
+                        <svg className="w-6 h-6 text-zinc-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
+                        </svg>
+                      </div>
+                      <div>
+                        <p className="text-sm font-medium text-zinc-300">
+                          Drop GLB file here or click to browse
+                        </p>
+                        <p className="text-xs text-zinc-500 mt-1">
+                          Supports .glb files only
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </>
               )}
 
               {/* Progress Section */}
