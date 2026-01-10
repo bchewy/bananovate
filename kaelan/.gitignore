@@ -7,6 +7,6 @@ dist/
 .idea/
 
 # Assets will be added manually
-assets/models/*.glb
-assets/models/*.gltf
+# assets/models/*.glb
+# assets/models/*.gltf
 assets/textures/*
