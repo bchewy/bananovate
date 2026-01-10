@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as furnitureImages from "../furnitureImages.js";
 import type * as sessions from "../sessions.js";
 import type * as storage from "../storage.js";
 
@@ -18,6 +19,7 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  furnitureImages: typeof furnitureImages;
   sessions: typeof sessions;
   storage: typeof storage;
 }>;

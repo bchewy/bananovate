@@ -1,8 +1,8 @@
 "use client";
 
-import { Suspense, useMemo, useCallback } from "react";
+import { Suspense, useMemo, useCallback, useState, useEffect, useRef } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
-import { useQuery } from "convex/react";
+import { useQuery, useMutation } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import type { SceneGraph, SceneGraphObject } from "@/lib/scene-graph-builder";
@@ -10,6 +10,7 @@ import {
   getFurnitureInfo,
   formatMaterialName,
   formatPriceRange,
+  FURNITURE_CATALOG,
   type SearchUrls,
   type PriceRange,
 } from "@/lib/furniture-catalog";
@@ -37,6 +38,7 @@ function generateCSV(items: ShoppingItem[]): string {
 
 interface ShoppingItem {
   id: string;
+  furnitureKey: string;
   displayName: string;
   category: string;
   material: string;
@@ -45,45 +47,183 @@ interface ShoppingItem {
   searchUrls: SearchUrls;
   priceRange: PriceRange | null;
   priceRangeDisplay: string;
+  searchKeywords: string;
 }
 
 function ShoppingItemCard({ item }: { item: ShoppingItem }): React.ReactElement {
-  return (
-    <div className="bg-zinc-800 rounded-xl p-4 border border-zinc-700">
-      <div className="flex items-start justify-between mb-3">
-        <div>
-          <h3 className="font-medium text-white">{item.displayName}</h3>
-          <p className="text-sm text-zinc-400">
-            {item.isCustom ? "Custom furniture" : item.materialDisplay}
-          </p>
-          <p className="text-sm text-green-400 mt-1">
-            {item.priceRangeDisplay}
-          </p>
-        </div>
-        {item.isCustom && (
-          <span className="px-2 py-1 bg-purple-900/50 text-purple-300 text-xs rounded-full">
-            Custom
-          </span>
-        )}
-      </div>
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [isVisible, setIsVisible] = useState(false);
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [hasAttempted, setHasAttempted] = useState(false);
 
-      <div className="flex gap-2">
-        <a
-          href={item.searchUrls.shopee}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="flex-1 py-2 px-4 bg-orange-600 hover:bg-orange-700 text-white text-sm font-medium rounded-lg text-center transition-colors"
-        >
-          Shopee
-        </a>
-        <a
-          href={item.searchUrls.lazada}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="flex-1 py-2 px-4 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-lg text-center transition-colors"
-        >
-          Lazada
-        </a>
+  const cachedImage = useQuery(api.furnitureImages.getByKey, {
+    furnitureKey: item.furnitureKey,
+  });
+  const storeImage = useMutation(api.furnitureImages.store);
+  const generateUploadUrl = useMutation(api.storage.generateUploadUrl);
+
+  // Intersection Observer for lazy loading
+  useEffect(() => {
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) {
+          setIsVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "100px" }
+    );
+
+    if (cardRef.current) {
+      observer.observe(cardRef.current);
+    }
+
+    return () => observer.disconnect();
+  }, []);
+
+  // Use cached image if available
+  useEffect(() => {
+    if (cachedImage?.url) {
+      setImageUrl(cachedImage.url);
+    }
+  }, [cachedImage]);
+
+  // Generate image when visible and not cached
+  useEffect(() => {
+    if (!isVisible || hasAttempted || item.isCustom) return;
+    if (cachedImage === undefined) return; // Still loading
+    if (cachedImage?.url) return; // Already cached
+
+    setHasAttempted(true);
+    setIsGenerating(true);
+
+    (async () => {
+      try {
+        // Generate image
+        const response = await fetch("/api/generate-furniture-image", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            displayName: item.displayName,
+            material: item.material,
+            searchKeywords: item.searchKeywords,
+          }),
+        });
+
+        if (!response.ok) {
+          throw new Error("Failed to generate image");
+        }
+
+        const { imageBase64 } = await response.json();
+
+        // Upload to Convex storage
+        const uploadUrl = await generateUploadUrl();
+        const imageBlob = await fetch(
+          `data:image/jpeg;base64,${imageBase64}`
+        ).then((r) => r.blob());
+
+        const uploadResponse = await fetch(uploadUrl, {
+          method: "POST",
+          headers: { "Content-Type": "image/jpeg" },
+          body: imageBlob,
+        });
+
+        if (!uploadResponse.ok) {
+          throw new Error("Failed to upload image");
+        }
+
+        const { storageId } = await uploadResponse.json();
+
+        // Store in cache
+        await storeImage({
+          furnitureKey: item.furnitureKey,
+          storageId,
+        });
+
+        // Show immediately
+        setImageUrl(`data:image/jpeg;base64,${imageBase64}`);
+      } catch (error) {
+        console.error("Failed to generate furniture image:", error);
+      } finally {
+        setIsGenerating(false);
+      }
+    })();
+  }, [
+    isVisible,
+    hasAttempted,
+    cachedImage,
+    item.isCustom,
+    item.displayName,
+    item.material,
+    item.searchKeywords,
+    item.furnitureKey,
+    generateUploadUrl,
+    storeImage,
+  ]);
+
+  return (
+    <div ref={cardRef} className="bg-zinc-800 rounded-xl p-4 border border-zinc-700">
+      <div className="flex gap-4">
+        {/* Image */}
+        <div className="w-20 h-20 shrink-0 rounded-lg overflow-hidden bg-zinc-700">
+          {imageUrl ? (
+            <img
+              src={imageUrl}
+              alt={item.displayName}
+              className="w-full h-full object-cover"
+            />
+          ) : isGenerating ? (
+            <div className="w-full h-full flex items-center justify-center">
+              <div className="w-6 h-6 border-2 border-zinc-500 border-t-blue-400 rounded-full animate-spin" />
+            </div>
+          ) : (
+            <div className="w-full h-full flex items-center justify-center text-zinc-500">
+              <svg className="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+              </svg>
+            </div>
+          )}
+        </div>
+
+        {/* Content */}
+        <div className="flex-1 min-w-0">
+          <div className="flex items-start justify-between mb-2">
+            <div>
+              <h3 className="font-medium text-white">{item.displayName}</h3>
+              <p className="text-sm text-zinc-400">
+                {item.isCustom ? "Custom furniture" : item.materialDisplay}
+              </p>
+              <p className="text-sm text-green-400 mt-0.5">
+                {item.priceRangeDisplay}
+              </p>
+            </div>
+            {item.isCustom && (
+              <span className="px-2 py-1 bg-purple-900/50 text-purple-300 text-xs rounded-full shrink-0">
+                Custom
+              </span>
+            )}
+          </div>
+
+          <div className="flex gap-2">
+            <a
+              href={item.searchUrls.shopee}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex-1 py-1.5 px-3 bg-orange-600 hover:bg-orange-700 text-white text-xs font-medium rounded-lg text-center transition-colors"
+            >
+              Shopee
+            </a>
+            <a
+              href={item.searchUrls.lazada}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex-1 py-1.5 px-3 bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium rounded-lg text-center transition-colors"
+            >
+              Lazada
+            </a>
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -112,8 +252,13 @@ function ExportContent(): React.ReactElement {
         obj.customUrl
       );
 
+      const catalogKey = `${obj.id}.${obj.variant}`;
+      const catalogEntry = FURNITURE_CATALOG[catalogKey];
+      const searchKeywords = catalogEntry?.searchKeywords || "furniture home decor";
+
       return {
         id: `${obj.id}.${obj.variant}-${index}`,
+        furnitureKey: `${catalogKey}_${obj.material}`,
         displayName: info.displayName,
         category: info.category,
         material: obj.material,
@@ -122,6 +267,7 @@ function ExportContent(): React.ReactElement {
         searchUrls: info.searchUrls,
         priceRange: info.priceRange,
         priceRangeDisplay: formatPriceRange(info.priceRange),
+        searchKeywords,
       };
     });
   }, [session?.sceneGraph]);

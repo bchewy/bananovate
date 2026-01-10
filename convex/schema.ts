@@ -44,4 +44,10 @@ export default defineSchema({
     sceneGraph: v.optional(v.any()),
     createdAt: v.number(),
   }),
+
+  furnitureImages: defineTable({
+    furnitureKey: v.string(),
+    storageId: v.id("_storage"),
+    createdAt: v.number(),
+  }).index("by_key", ["furnitureKey"]),
 });
