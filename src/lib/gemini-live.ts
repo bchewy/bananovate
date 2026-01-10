@@ -14,13 +14,14 @@ USER ACTIONS (respond appropriately):
 
 CALL capture_keyframe when you see a clear, well-lit wall view.
 
-WHEN CALLING finalize_measurements, provide REAL estimates:
-{
-  "walls": [{"id": "wall_1", "lengthRangeMm": {"min": 3000, "max": 3500}, "confidence": "medium"}],
-  "floorAreaRangeM2": {"min": 12, "max": 16},
-  "ceilingHeight": "standard",
-  "layoutType": "rectangular"
-}
+WHEN CALLING finalize_measurements:
+- Use the door width provided by the user as your scale reference
+- Estimate wall lengths based on how many door widths would fit along each wall
+- ALL fields are REQUIRED - walls, floorAreaRangeM2, ceilingHeight, layoutType
+- Provide YOUR OWN estimates based on what you observed, not example values
+- For each wall, estimate lengthRangeMm with min/max based on your confidence
+- ceilingHeight: "low" (<2.4m), "standard" (2.4-2.7m), or "high" (>2.7m)
+- layoutType: "rectangular", "l-shaped", or "irregular"
 
 Keep responses SHORT - 1-2 sentences max.`;
 
@@ -350,21 +351,37 @@ export class GeminiLiveClient {
         break;
 
       case "finalize_measurements": {
-        const hasWalls = fc.args.walls && Array.isArray(fc.args.walls) && fc.args.walls.length > 0;
-        const hasFloorArea = fc.args.floorAreaRangeM2 && typeof fc.args.floorAreaRangeM2 === "object";
+        const walls = fc.args.walls;
+        const floorAreaRangeM2 = fc.args.floorAreaRangeM2;
+        const ceilingHeight = fc.args.ceilingHeight;
+        const layoutType = fc.args.layoutType;
 
-        if (!hasWalls && !hasFloorArea) {
-          console.log("[GeminiLive] finalize_measurements called with empty args, requesting actual data");
-          result = "ERROR: You must provide the actual measurement data. Please call finalize_measurements again with walls array, floorAreaRangeM2, ceilingHeight, and layoutType based on what you observed in the video.";
+        const missingFields: string[] = [];
+        if (!walls || !Array.isArray(walls) || walls.length === 0) {
+          missingFields.push("walls (array with at least one wall)");
+        }
+        if (!floorAreaRangeM2 || typeof floorAreaRangeM2 !== "object") {
+          missingFields.push("floorAreaRangeM2 (object with min and max)");
+        }
+        if (!ceilingHeight) {
+          missingFields.push("ceilingHeight (low, standard, or high)");
+        }
+        if (!layoutType) {
+          missingFields.push("layoutType (rectangular, l-shaped, or irregular)");
+        }
+
+        if (missingFields.length > 0) {
+          console.log("[GeminiLive] finalize_measurements missing required fields:", missingFields);
+          result = `ERROR: Missing required fields: ${missingFields.join(", ")}. Please call finalize_measurements again with ALL required data based on what you observed in the video and the door width provided.`;
           this.sendToolResponse(fc.id, fc.name, result);
           return;
         }
 
         const measurements: ScaledMeasurements = {
-          walls: (fc.args.walls as ScaledMeasurements["walls"]) || [],
-          floorAreaRangeM2: (fc.args.floorAreaRangeM2 as ScaledMeasurements["floorAreaRangeM2"]) || { min: 10, max: 20 },
-          ceilingHeight: (fc.args.ceilingHeight as ScaledMeasurements["ceilingHeight"]) || "standard",
-          layoutType: (fc.args.layoutType as ScaledMeasurements["layoutType"]) || "rectangular",
+          walls: walls as ScaledMeasurements["walls"],
+          floorAreaRangeM2: floorAreaRangeM2 as ScaledMeasurements["floorAreaRangeM2"],
+          ceilingHeight: ceilingHeight as ScaledMeasurements["ceilingHeight"],
+          layoutType: layoutType as ScaledMeasurements["layoutType"],
         };
 
         console.log("[GeminiLive] Finalizing with measurements:", JSON.stringify(measurements));
