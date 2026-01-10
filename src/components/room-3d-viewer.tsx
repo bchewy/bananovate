@@ -611,7 +611,7 @@ export function Room3DViewer({
           </div>
         </div>
       )}
-      <div className="absolute bottom-4 right-4 text-xs text-zinc-500 bg-white/80 rounded px-2 py-1 z-10">
+      <div className="absolute top-4 right-4 text-xs text-zinc-500 bg-white/80 rounded px-2 py-1 z-10">
         Drag to rotate • Scroll to zoom • Right-click to pan
       </div>
     </div>
