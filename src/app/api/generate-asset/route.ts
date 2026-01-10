@@ -2,33 +2,69 @@ import { NextResponse } from "next/server";
 
 /**
  * API Route to generate 3D assets from furniture images.
- * This is a hardcoded/simulated version that:
- * 1. Takes an image (URL or Base64)
- * 2. Simulates background removal step
- * 3. Simulates 3D model generation
- * 4. Returns a hardcoded GLB model
+ * This version uses keyword-based detection to match furniture types
+ * from the image URL to appropriate GLB models.
  */
 
-// Available hardcoded models to randomly select from
-// Primary models from public/glb folder
-const PRIMARY_MODELS = [
-  "/glb/3d_sofa.glb",
-  "/glb/coffee_table.glb",
+// Keyword to GLB model mapping - keywords are checked against the image URL
+// First match wins, so order matters (more specific keywords first)
+const FURNITURE_KEYWORDS: Array<{ keywords: string[]; glbPath: string; label: string }> = [
+  // Coffee tables
+  { keywords: ["coffee_table", "coffee-table", "coffeetable"], glbPath: "/glb/coffee_table.glb", label: "Coffee Table" },
+  { keywords: ["coffee", "cocktail_table"], glbPath: "/glb/coffee_table.glb", label: "Coffee Table" },
+  
+  // TVs and monitors
+  { keywords: ["tv", "television", "monitor", "screen", "display"], glbPath: "/glb/TV.glb", label: "TV" },
+  { keywords: ["tv_console", "tv-console", "tvconsole", "media_console"], glbPath: "/kaelan/assets/models/rectangle_3_section_TV_console.glb", label: "TV Console" },
+  
+  // Sofas
+  { keywords: ["chesterfield"], glbPath: "/kaelan/assets/models/chesterfield_sofa.glb", label: "Chesterfield Sofa" },
+  { keywords: ["l_sofa", "l-sofa", "lsofa", "sectional", "l_shaped"], glbPath: "/kaelan/assets/models/three_section_L_sofa.glb", label: "L-Shaped Sofa" },
+  { keywords: ["lounge_chair", "lounge-chair", "armchair", "accent_chair"], glbPath: "/kaelan/assets/models/single_seat_lounge_sofa.glb", label: "Lounge Chair" },
+  { keywords: ["sofa", "couch", "settee", "loveseat"], glbPath: "/glb/3d_sofa.glb", label: "Sofa" },
+  
+  // Lamps
+  { keywords: ["arc_lamp", "arc-lamp", "arclamp"], glbPath: "/kaelan/assets/models/floor_lamp_arc.glb", label: "Arc Floor Lamp" },
+  { keywords: ["lamp", "light", "floor_lamp", "standing_lamp"], glbPath: "/kaelan/assets/models/floor_lamp_minimal.glb", label: "Floor Lamp" },
+  
+  // Shelves
+  { keywords: ["steel_shelf", "metal_shelf", "industrial_shelf"], glbPath: "/kaelan/assets/models/steel_frame_shelves.glb", label: "Steel Frame Shelves" },
+  { keywords: ["tall_shelf", "bookcase", "bookshelf"], glbPath: "/kaelan/assets/models/tall_shelve.glb", label: "Tall Shelf" },
+  { keywords: ["shelf", "shelve", "shelving"], glbPath: "/kaelan/assets/models/small_shelve.glb", label: "Small Shelf" },
+  
+  // Side tables
+  { keywords: ["record_table", "vinyl_table", "turntable_stand"], glbPath: "/kaelan/assets/models/side_record_table.glb", label: "Record Table" },
+  { keywords: ["side_table", "side-table", "sidetable", "end_table", "nightstand"], glbPath: "/kaelan/assets/models/side_table_small.glb", label: "Side Table" },
+  { keywords: ["table"], glbPath: "/kaelan/assets/models/coffee_table_standard.glb", label: "Table" },
+  
+  // Rugs
+  { keywords: ["rug", "carpet", "mat", "floor_covering"], glbPath: "/kaelan/assets/models/rug_small.glb", label: "Rug" },
+  
+  // Chairs (generic)
+  { keywords: ["chair", "seat", "seating"], glbPath: "/kaelan/assets/models/single_seat_lounge_sofa.glb", label: "Chair" },
 ];
 
-// Fallback models from kaelan assets
-const FALLBACK_MODELS = [
-  "/kaelan/assets/models/canvas_two_section_sofa.glb",
-  "/kaelan/assets/models/chesterfield_sofa.glb",
-  "/kaelan/assets/models/coffee_table_glass.glb",
-  "/kaelan/assets/models/coffee_table_standard.glb",
-  "/kaelan/assets/models/floor_lamp_arc.glb",
-  "/kaelan/assets/models/side_table_small.glb",
-  "/kaelan/assets/models/single_seat_lounge_sofa.glb",
-];
+// Default model if no keywords match
+const DEFAULT_MODEL = { glbPath: "/glb/3d_sofa.glb", label: "Furniture" };
 
-// Combine all available models, prioritizing primary models
-const AVAILABLE_MODELS = [...PRIMARY_MODELS, ...FALLBACK_MODELS];
+/**
+ * Detect furniture type from URL or text by matching keywords
+ */
+function detectFurnitureFromUrl(url: string): { glbPath: string; label: string } {
+  const normalizedUrl = url.toLowerCase().replace(/[^a-z0-9_-]/g, "_");
+  
+  for (const entry of FURNITURE_KEYWORDS) {
+    for (const keyword of entry.keywords) {
+      if (normalizedUrl.includes(keyword.toLowerCase())) {
+        console.log(`[Generate Asset] Matched keyword "${keyword}" -> ${entry.label}`);
+        return { glbPath: entry.glbPath, label: entry.label };
+      }
+    }
+  }
+  
+  console.log("[Generate Asset] No keyword match, using default model");
+  return DEFAULT_MODEL;
+}
 
 // Helper to create a delay
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -45,6 +81,10 @@ export async function POST(req: Request): Promise<Response> {
     if (!imageBase64 && !imageUrl) {
       return NextResponse.json({ error: "Missing image data" }, { status: 400 });
     }
+
+    // Detect furniture type from the URL
+    const sourceText = imageUrl || "";
+    const detected = detectFurnitureFromUrl(sourceText);
 
     // Check if client wants streaming response
     const acceptHeader = req.headers.get("accept") || "";
@@ -66,23 +106,23 @@ export async function POST(req: Request): Promise<Response> {
             })));
             await delay(800);
 
-            // Step 2: Removing background
+            // Step 2: Detecting furniture type
             controller.enqueue(encoder.encode(createSSEMessage({
               step: 2,
               status: "processing",
-              message: "Removing background...",
+              message: `Detected: ${detected.label}`,
               progress: 25
             })));
-            await delay(1200);
+            await delay(800);
 
-            // Step 3: Background removed
+            // Step 3: Removing background
             controller.enqueue(encoder.encode(createSSEMessage({
               step: 3,
               status: "processing",
-              message: "Background removed successfully",
+              message: "Removing background...",
               progress: 40
             })));
-            await delay(600);
+            await delay(1000);
 
             // Step 4: Generating 3D mesh
             controller.enqueue(encoder.encode(createSSEMessage({
@@ -91,7 +131,7 @@ export async function POST(req: Request): Promise<Response> {
               message: "Generating 3D mesh geometry...",
               progress: 55
             })));
-            await delay(1500);
+            await delay(1200);
 
             // Step 5: Applying textures
             controller.enqueue(encoder.encode(createSSEMessage({
@@ -100,7 +140,7 @@ export async function POST(req: Request): Promise<Response> {
               message: "Applying textures and materials...",
               progress: 70
             })));
-            await delay(1000);
+            await delay(800);
 
             // Step 6: Optimizing model
             controller.enqueue(encoder.encode(createSSEMessage({
@@ -109,7 +149,7 @@ export async function POST(req: Request): Promise<Response> {
               message: "Optimizing model for rendering...",
               progress: 85
             })));
-            await delay(800);
+            await delay(600);
 
             // Step 7: Finalizing
             controller.enqueue(encoder.encode(createSSEMessage({
@@ -118,18 +158,16 @@ export async function POST(req: Request): Promise<Response> {
               message: "Finalizing GLB export...",
               progress: 95
             })));
-            await delay(500);
+            await delay(400);
 
-            // Select a random model from available options
-            const randomModel = AVAILABLE_MODELS[Math.floor(Math.random() * AVAILABLE_MODELS.length)];
-
-            // Final success message
+            // Final success message with detected model
             controller.enqueue(encoder.encode(createSSEMessage({
               step: 8,
               status: "complete",
-              message: "3D model generated successfully!",
+              message: `${detected.label} model ready!`,
               progress: 100,
-              glbUrl: randomModel,
+              glbUrl: detected.glbPath,
+              detectedType: detected.label,
               success: true
             })));
 
@@ -155,12 +193,11 @@ export async function POST(req: Request): Promise<Response> {
     }
 
     // Non-streaming fallback - just return the result immediately
-    const randomModel = AVAILABLE_MODELS[Math.floor(Math.random() * AVAILABLE_MODELS.length)];
-
     return NextResponse.json({
       success: true,
-      glbUrl: randomModel,
-      message: "3D model generated successfully (hardcoded demo)"
+      glbUrl: detected.glbPath,
+      detectedType: detected.label,
+      message: `${detected.label} model generated successfully`
     });
 
   } catch (error) {
