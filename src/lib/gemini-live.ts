@@ -182,20 +182,21 @@ export class GeminiLiveClient {
 
   async startMicrophone(): Promise<void> {
     try {
-      await this.initAudioContext();
-      if (!this.audioContext) throw new Error("AudioContext not initialized");
+      // Create a separate audio context for mic input at 16000Hz
+      const micAudioContext = new AudioContext({ sampleRate: 16000 });
 
       this.mediaStream = await navigator.mediaDevices.getUserMedia({
         audio: {
-          sampleRate: 16000,
           channelCount: 1,
           echoCancellation: true,
           noiseSuppression: true,
         },
       });
 
-      const source = this.audioContext.createMediaStreamSource(this.mediaStream);
-      const processor = this.audioContext.createScriptProcessor(4096, 1, 1);
+      console.log("[GeminiLive] Got microphone stream");
+
+      const source = micAudioContext.createMediaStreamSource(this.mediaStream);
+      const processor = micAudioContext.createScriptProcessor(4096, 1, 1);
 
       processor.onaudioprocess = (e) => {
         if (!this.micEnabled || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
@@ -222,12 +223,16 @@ export class GeminiLiveClient {
       };
 
       source.connect(processor);
-      processor.connect(this.audioContext.destination);
+      processor.connect(micAudioContext.destination);
       this.micEnabled = true;
-      console.log("[GeminiLive] Microphone started");
+
+      // Initialize playback audio context if not already
+      await this.initAudioContext();
+
+      console.log("[GeminiLive] Microphone started successfully");
     } catch (err) {
       console.error("[GeminiLive] Microphone error:", err);
-      this.callbacks.onError("Failed to access microphone");
+      this.callbacks.onError("Failed to access microphone: " + (err instanceof Error ? err.message : "Unknown error"));
     }
   }
 

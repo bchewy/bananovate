@@ -69,11 +69,13 @@ function ScanPageContent(): React.ReactElement {
 
   useEffect(() => {
     if (measurements && !isDevMode) {
+      // Disconnect from Gemini before navigating away
       endSession();
       router.push(`/results?session=${sessionId}`);
     }
   }, [measurements, sessionId, router, endSession, isDevMode]);
 
+  // Cleanup: disconnect from Gemini when component unmounts
   useEffect(() => {
     return () => {
       if (!isDevMode) {

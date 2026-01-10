@@ -42,6 +42,18 @@ export default defineSchema({
       })
     ),
     sceneGraph: v.optional(v.any()),
+    // Room concept for consistent multi-perspective generation
+    roomConcept: v.optional(v.any()),
+    // Corner perspective generations (NE, NW, SE, SW)
+    cornerGenerations: v.optional(
+      v.array(
+        v.object({
+          corner: v.string(),
+          storageId: v.id("_storage"),
+          generatedAt: v.number(),
+        })
+      )
+    ),
     createdAt: v.number(),
   }),
 

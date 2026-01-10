@@ -46,10 +46,21 @@ export const getWithUrls = query({
       })
     );
 
+    const cornerGenerationsWithUrls = await Promise.all(
+      (session.cornerGenerations || []).map(async (gen: { storageId?: Id<"_storage">; [key: string]: unknown }) => {
+        if (gen.storageId) {
+          const url = await ctx.storage.getUrl(gen.storageId);
+          return { ...gen, imageUrl: url };
+        }
+        return gen;
+      })
+    );
+
     return {
       ...session,
       keyframes: keyframesWithUrls,
       makeoverImages: makeoverImagesWithUrls,
+      cornerGenerations: cornerGenerationsWithUrls,
     };
   },
 });
@@ -180,6 +191,102 @@ export const setSceneGraph = mutation({
   handler: async (ctx, args) => {
     await ctx.db.patch(args.id, {
       sceneGraph: args.sceneGraph,
+    });
+  },
+});
+
+export const updateMakeoverImage = mutation({
+  args: {
+    id: v.id("sessions"),
+    makeoverIndex: v.number(),
+    imageData: v.string(),
+  },
+  handler: async (ctx, args) => {
+    const session = await ctx.db.get(args.id);
+    if (!session) throw new Error("Session not found");
+
+    const makeoverImages = [...(session.makeoverImages || [])] as Array<{
+      keyframeIndex: number;
+      imageData: string;
+    }>;
+
+    if (args.makeoverIndex < 0 || args.makeoverIndex >= makeoverImages.length) {
+      throw new Error("Invalid makeover index");
+    }
+
+    makeoverImages[args.makeoverIndex] = {
+      ...makeoverImages[args.makeoverIndex],
+      imageData: args.imageData,
+    };
+
+    await ctx.db.patch(args.id, { makeoverImages });
+  },
+});
+
+// ============================================
+// Room Concept mutations (for consistent 2D generation)
+// ============================================
+
+export const setRoomConcept = mutation({
+  args: {
+    id: v.id("sessions"),
+    roomConcept: v.any(),
+  },
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.id, {
+      roomConcept: args.roomConcept,
+    });
+  },
+});
+
+export const startCornerGeneration = mutation({
+  args: {
+    id: v.id("sessions"),
+    style: v.string(),
+  },
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.id, {
+      selectedStyle: args.style,
+      status: "generating",
+      cornerGenerations: [],
+      generationProgress: {
+        total: 4,
+        completed: 0,
+      },
+    });
+  },
+});
+
+export const addCornerGeneration = mutation({
+  args: {
+    id: v.id("sessions"),
+    corner: v.string(),
+    storageId: v.id("_storage"),
+  },
+  handler: async (ctx, args) => {
+    const session = await ctx.db.get(args.id);
+    if (!session) throw new Error("Session not found");
+
+    const cornerGenerations = (session.cornerGenerations || []) as Array<{
+      corner: string;
+      storageId: Id<"_storage">;
+      generatedAt: number;
+    }>;
+
+    cornerGenerations.push({
+      corner: args.corner,
+      storageId: args.storageId,
+      generatedAt: Date.now(),
+    });
+
+    const progress = session.generationProgress || { total: 4, completed: 0 };
+
+    await ctx.db.patch(args.id, {
+      cornerGenerations,
+      generationProgress: {
+        total: progress.total,
+        completed: progress.completed + 1,
+      },
     });
   },
 });

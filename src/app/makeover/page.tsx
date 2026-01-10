@@ -1,12 +1,13 @@
 "use client";
 
-import { useState, Suspense } from "react";
+import { useState, Suspense, useEffect, useCallback } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
-import { useQuery } from "convex/react";
+import { useQuery, useMutation } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { BeforeAfter } from "@/components/before-after";
-import { STYLES, type Keyframe } from "@/lib/types";
+import { SegmentEditor, type FurnitureChange } from "@/components/segment-editor";
+import { STYLES, type Keyframe, type RoomConcept, type FurnitureCategory } from "@/lib/types";
 
 interface MakeoverImage {
   keyframeIndex: number;
@@ -20,11 +21,70 @@ function MakeoverContent(): React.ReactElement {
   const router = useRouter();
   const sessionIdParam = searchParams.get("session");
   const [currentIndex, setCurrentIndex] = useState(0);
+  const [isEditMode, setIsEditMode] = useState(false);
+  const [editedImages, setEditedImages] = useState<Record<number, string>>({});
+  const [fetchedImages, setFetchedImages] = useState<Record<number, string>>({});
+  const [isLoadingImage, setIsLoadingImage] = useState(false);
 
   const session = useQuery(
     api.sessions.getWithUrls,
     sessionIdParam ? { id: sessionIdParam as Id<"sessions"> } : "skip"
   );
+  const updateMakeoverImage = useMutation(api.sessions.updateMakeoverImage);
+  const setRoomConcept = useMutation(api.sessions.setRoomConcept);
+  const [isRegenerating, setIsRegenerating] = useState(false);
+  const [regenerationStatus, setRegenerationStatus] = useState<string | null>(null);
+
+  const makeoverImages = (session?.makeoverImages || []) as unknown as MakeoverImage[];
+  const roomConcept = session?.roomConcept as RoomConcept | undefined;
+
+  const currentMakeover = makeoverImages[currentIndex];
+
+  // Fetch image from URL if needed
+  const fetchImageFromUrl = useCallback(async (url: string): Promise<string> => {
+    const response = await fetch(url);
+    const blob = await response.blob();
+    return new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const base64 = (reader.result as string).split(",")[1];
+        resolve(base64);
+      };
+      reader.readAsDataURL(blob);
+    });
+  }, []);
+
+  // Fetch image when entering edit mode or when current image changes
+  useEffect(() => {
+    if (!isEditMode) return;
+
+    const currentItem = currentMakeover;
+    if (!currentItem) return;
+
+    const hasEditedImage = editedImages[currentIndex];
+    const hasStoredImage = currentItem.imageData;
+    const hasFetchedImage = fetchedImages[currentIndex];
+
+    if (hasEditedImage || hasStoredImage || hasFetchedImage) return;
+
+    // Need to fetch from URL
+    if (currentItem.imageUrl) {
+      setIsLoadingImage(true);
+      fetchImageFromUrl(currentItem.imageUrl)
+        .then((base64) => {
+          setFetchedImages((prev) => ({
+            ...prev,
+            [currentIndex]: base64,
+          }));
+        })
+        .catch((err) => {
+          console.error("Failed to fetch image:", err);
+        })
+        .finally(() => {
+          setIsLoadingImage(false);
+        });
+    }
+  }, [isEditMode, currentIndex, currentMakeover, editedImages, fetchedImages, fetchImageFromUrl]);
 
   if (!sessionIdParam || !session) {
     return (
@@ -35,13 +95,14 @@ function MakeoverContent(): React.ReactElement {
   }
 
   const keyframes = (session.keyframes || []) as unknown as Keyframe[];
-  const makeoverImages = (session.makeoverImages || []) as unknown as MakeoverImage[];
   const styleName =
     STYLES.find((s) => s.id === session.selectedStyle)?.name ||
     session.selectedStyle ||
     "Styled";
 
-  if (makeoverImages.length === 0) {
+  const totalImages = makeoverImages.length;
+
+  if (totalImages === 0) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center p-4">
         <div className="text-center">
@@ -67,8 +128,17 @@ function MakeoverContent(): React.ReactElement {
     );
   }
 
-  const currentMakeover = makeoverImages[currentIndex];
+  // Get reference keyframe
   const currentKeyframe = keyframes[currentMakeover?.keyframeIndex ?? 0];
+
+  // Get the current image (edited > fetched > stored)
+  const currentImageData = editedImages[currentIndex] || fetchedImages[currentIndex] || currentMakeover?.imageData;
+
+  // Get current image URL for display
+  const currentImageUrl = currentMakeover?.imageUrl;
+
+  // Get current label (perspective from keyframe)
+  const currentLabel = currentKeyframe?.perspective;
 
   if (!currentKeyframe || !currentMakeover) {
     return (
@@ -85,11 +155,132 @@ function MakeoverContent(): React.ReactElement {
   }
 
   const handlePrevious = (): void => {
-    setCurrentIndex((prev) => (prev > 0 ? prev - 1 : makeoverImages.length - 1));
+    setCurrentIndex((prev) => (prev > 0 ? prev - 1 : totalImages - 1));
+    setIsEditMode(false);
   };
 
   const handleNext = (): void => {
-    setCurrentIndex((prev) => (prev < makeoverImages.length - 1 ? prev + 1 : 0));
+    setCurrentIndex((prev) => (prev < totalImages - 1 ? prev + 1 : 0));
+    setIsEditMode(false);
+  };
+
+  const handleImageUpdate = async (newImageBase64: string, furnitureChange?: FurnitureChange): Promise<void> => {
+    // Update local state immediately
+    setEditedImages((prev) => ({
+      ...prev,
+      [currentIndex]: newImageBase64,
+    }));
+
+    // Persist to database
+    try {
+      await updateMakeoverImage({
+        id: sessionIdParam as Id<"sessions">,
+        makeoverIndex: currentIndex,
+        imageData: newImageBase64,
+      });
+    } catch (err) {
+      console.error("Failed to save edited image:", err);
+    }
+
+    // If furniture was removed or replaced, update the concept and regenerate other makeovers
+    if (furnitureChange && (furnitureChange.action === "removed" || furnitureChange.action === "replaced") && roomConcept) {
+      console.log("[Makeover] Furniture change detected:", furnitureChange);
+
+      // Update the RoomConcept to remove the furniture
+      if (furnitureChange.furnitureId) {
+        const updatedFurniture = roomConcept.furniture.filter(
+          (f) => f.id !== furnitureChange.furnitureId as FurnitureCategory
+        );
+
+        const updatedConcept: RoomConcept = {
+          ...roomConcept,
+          furniture: updatedFurniture,
+          layoutNotes: `${roomConcept.layoutNotes} (${furnitureChange.furnitureId} removed via edit)`,
+        };
+
+        try {
+          // Save updated concept
+          await setRoomConcept({
+            id: sessionIdParam as Id<"sessions">,
+            roomConcept: updatedConcept,
+          });
+
+          console.log("[Makeover] Updated room concept, removed:", furnitureChange.furnitureId);
+
+          // Regenerate other makeovers with updated concept
+          await regenerateOtherMakeovers(updatedConcept);
+        } catch (err) {
+          console.error("Failed to update room concept:", err);
+        }
+      }
+    }
+  };
+
+  const regenerateOtherMakeovers = async (updatedConcept: RoomConcept): Promise<void> => {
+    if (makeoverImages.length <= 1) return;
+
+    const otherIndices = makeoverImages
+      .map((_, i) => i)
+      .filter((i) => i !== currentIndex);
+
+    setIsRegenerating(true);
+    setRegenerationStatus(`Regenerating ${otherIndices.length} other view${otherIndices.length > 1 ? "s" : ""}...`);
+
+    try {
+      for (let i = 0; i < otherIndices.length; i++) {
+        const makeoverIndex = otherIndices[i];
+        const makeover = makeoverImages[makeoverIndex];
+        const keyframe = keyframes[makeover.keyframeIndex];
+
+        setRegenerationStatus(`Regenerating view ${i + 1}/${otherIndices.length}...`);
+
+        if (!keyframe) continue;
+
+        // Get keyframe image
+        const keyframeImageBase64 = keyframe.imageData ||
+          (keyframe.imageUrl ? await fetchImageFromUrl(keyframe.imageUrl) : null);
+
+        if (!keyframeImageBase64) continue;
+
+        try {
+          const response = await fetch("/api/generate-makeover-v2", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              imageBase64: keyframeImageBase64,
+              roomConcept: updatedConcept,
+              style: styleName,
+            }),
+          });
+
+          const data = await response.json();
+
+          if (data.imageBase64) {
+            setEditedImages((prev) => ({
+              ...prev,
+              [makeoverIndex]: data.imageBase64,
+            }));
+
+            // Persist to database
+            await updateMakeoverImage({
+              id: sessionIdParam as Id<"sessions">,
+              makeoverIndex,
+              imageData: data.imageBase64,
+            });
+          }
+        } catch (err) {
+          console.error(`Failed to regenerate makeover ${makeoverIndex}:`, err);
+        }
+      }
+
+      setRegenerationStatus("All views updated!");
+      setTimeout(() => setRegenerationStatus(null), 3000);
+    } catch (err) {
+      console.error("Failed to regenerate makeovers:", err);
+      setRegenerationStatus("Failed to regenerate some views");
+    } finally {
+      setIsRegenerating(false);
+    }
   };
 
   return (
@@ -105,15 +296,76 @@ function MakeoverContent(): React.ReactElement {
         </header>
 
         <div className="space-y-6">
-          <BeforeAfter
-            beforeImage={currentKeyframe.imageData}
-            beforeUrl={currentKeyframe.imageUrl}
-            afterImage={currentMakeover.imageData}
-            afterUrl={currentMakeover.imageUrl}
-            styleName={styleName}
-          />
+          {/* Mode toggle */}
+          <div className="flex justify-center">
+            <div className="inline-flex rounded-full bg-zinc-100 p-1">
+              <button
+                onClick={() => setIsEditMode(false)}
+                className={`rounded-full px-4 py-2 text-sm font-medium transition-colors ${
+                  !isEditMode
+                    ? "bg-white text-zinc-900 shadow-sm"
+                    : "text-zinc-600 hover:text-zinc-900"
+                }`}
+              >
+                View
+              </button>
+              <button
+                onClick={() => setIsEditMode(true)}
+                className={`rounded-full px-4 py-2 text-sm font-medium transition-colors ${
+                  isEditMode
+                    ? "bg-white text-zinc-900 shadow-sm"
+                    : "text-zinc-600 hover:text-zinc-900"
+                }`}
+              >
+                Edit
+              </button>
+            </div>
+          </div>
 
-          {makeoverImages.length > 1 && (
+          {/* Regeneration status */}
+          {(isRegenerating || regenerationStatus) && (
+            <div className="rounded-lg bg-blue-50 dark:bg-blue-900/20 p-4 text-center">
+              {isRegenerating && (
+                <div className="w-6 h-6 border-2 border-blue-500 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
+              )}
+              <p className="text-sm text-blue-600 dark:text-blue-400">
+                {regenerationStatus}
+              </p>
+            </div>
+          )}
+
+          {/* View mode: Before/After comparison */}
+          {!isEditMode ? (
+            <BeforeAfter
+              beforeImage={currentKeyframe?.imageData}
+              beforeUrl={currentKeyframe?.imageUrl}
+              afterImage={currentImageData}
+              afterUrl={currentImageUrl}
+              styleName={styleName}
+            />
+          ) : isLoadingImage ? (
+            <div className="aspect-[4/3] w-full flex items-center justify-center bg-zinc-100 dark:bg-zinc-800 rounded-xl">
+              <div className="text-center">
+                <div className="w-8 h-8 border-2 border-blue-500 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
+                <p className="text-sm text-zinc-500">Loading image...</p>
+              </div>
+            </div>
+          ) : currentImageData ? (
+            /* Edit mode: Segment Editor */
+            <SegmentEditor
+              key={`editor-${currentIndex}-${currentImageData.slice(0, 20)}`}
+              imageBase64={currentImageData}
+              styleName={styleName}
+              onImageUpdate={handleImageUpdate}
+              roomConcept={roomConcept}
+            />
+          ) : (
+            <div className="aspect-[4/3] w-full flex items-center justify-center bg-zinc-100 dark:bg-zinc-800 rounded-xl">
+              <p className="text-sm text-zinc-500">No image available for editing</p>
+            </div>
+          )}
+
+          {totalImages > 1 && (
             <div className="flex items-center justify-between">
               <button
                 onClick={handlePrevious}
@@ -150,9 +402,9 @@ function MakeoverContent(): React.ReactElement {
           )}
 
           <div className="text-center text-sm text-zinc-500">
-            View {currentIndex + 1} of {makeoverImages.length}
-            {currentKeyframe.perspective && (
-              <span className="ml-2">• {currentKeyframe.perspective}</span>
+            View {currentIndex + 1} of {totalImages}
+            {currentLabel && (
+              <span className="ml-2">• {currentLabel}</span>
             )}
           </div>
 
