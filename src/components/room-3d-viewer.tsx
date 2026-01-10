@@ -35,7 +35,7 @@ const MODEL_NORMALIZATIONS: Record<
   { scale: number; rotation: number }
 > = {
   "sofa.compact": { scale: 0.028, rotation: -Math.PI / 2 },
-  "sofa.standard": { scale: 1.2, rotation: Math.PI },
+  "sofa.standard": { scale: 0.85, rotation: Math.PI },
   "sofa.luxury": { scale: 1.03, rotation: Math.PI },
   "sofa.lounge": { scale: 0.06, rotation: Math.PI },
   "tv_console.compact": { scale: 1.2, rotation: 0 },
