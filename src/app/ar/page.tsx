@@ -54,6 +54,93 @@ const MODEL_NORMALIZATIONS: Record<string, { scale: number; rotation: number }> 
 
 type ARState = "welcome" | "requesting" | "calibrating" | "viewing" | "error";
 
+// Virtual joystick component for camera movement
+function Movepad({ onMove }: { onMove: (dx: number, dy: number) => void }) {
+  const padRef = useRef<HTMLDivElement>(null);
+  const knobRef = useRef<HTMLDivElement>(null);
+  const activeRef = useRef(false);
+  const startPosRef = useRef({ x: 0, y: 0 });
+
+  const handleStart = useCallback(() => {
+    if (!padRef.current) return;
+    activeRef.current = true;
+    const rect = padRef.current.getBoundingClientRect();
+    startPosRef.current = {
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2,
+    };
+  }, []);
+
+  const handleMove = useCallback((clientX: number, clientY: number) => {
+    if (!activeRef.current || !knobRef.current || !padRef.current) return;
+
+    const rect = padRef.current.getBoundingClientRect();
+    const maxRadius = rect.width / 2 - 20;
+
+    let dx = clientX - startPosRef.current.x;
+    let dy = clientY - startPosRef.current.y;
+
+    const distance = Math.sqrt(dx * dx + dy * dy);
+    if (distance > maxRadius) {
+      dx = (dx / distance) * maxRadius;
+      dy = (dy / distance) * maxRadius;
+    }
+
+    knobRef.current.style.transform = `translate(${dx}px, ${dy}px)`;
+
+    // Normalize to -1 to 1 range
+    onMove(dx / maxRadius, dy / maxRadius);
+  }, [onMove]);
+
+  const handleEnd = useCallback(() => {
+    activeRef.current = false;
+    if (knobRef.current) {
+      knobRef.current.style.transform = 'translate(0px, 0px)';
+    }
+    onMove(0, 0);
+  }, [onMove]);
+
+  useEffect(() => {
+    const pad = padRef.current;
+    if (!pad) return;
+
+    const onTouchStart = (e: TouchEvent) => {
+      e.preventDefault();
+      handleStart();
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      e.preventDefault();
+      handleMove(e.touches[0].clientX, e.touches[0].clientY);
+    };
+    const onTouchEnd = () => handleEnd();
+
+    pad.addEventListener('touchstart', onTouchStart, { passive: false });
+    pad.addEventListener('touchmove', onTouchMove, { passive: false });
+    pad.addEventListener('touchend', onTouchEnd);
+    pad.addEventListener('touchcancel', onTouchEnd);
+
+    return () => {
+      pad.removeEventListener('touchstart', onTouchStart);
+      pad.removeEventListener('touchmove', onTouchMove);
+      pad.removeEventListener('touchend', onTouchEnd);
+      pad.removeEventListener('touchcancel', onTouchEnd);
+    };
+  }, [handleStart, handleMove, handleEnd]);
+
+  return (
+    <div
+      ref={padRef}
+      className="w-32 h-32 rounded-full bg-white/20 backdrop-blur-sm border-2 border-white/40 flex items-center justify-center"
+      style={{ touchAction: 'none' }}
+    >
+      <div
+        ref={knobRef}
+        className="w-14 h-14 rounded-full bg-white/60 shadow-lg transition-transform duration-75"
+      />
+    </div>
+  );
+}
+
 function MobileARContent(): React.ReactElement {
   const searchParams = useSearchParams();
   const sessionId = searchParams.get("session");
@@ -70,8 +157,15 @@ function MobileARContent(): React.ReactElement {
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const videoStreamRef = useRef<MediaStream | null>(null);
-  const calibrationOffsetRef = useRef<number>(0);
   const animationFrameRef = useRef<number | null>(null);
+
+  // Calibration and movement refs
+  const calibrationAlphaRef = useRef<number>(0); // Compass heading at calibration
+  const isCalibrated = useRef(false);
+  const targetRotationRef = useRef({ x: 0, y: 0 }); // Pitch and yaw
+  const currentRotationRef = useRef({ x: 0, y: 0 });
+  const moveInputRef = useRef({ x: 0, y: 0 });
+  const cameraPositionRef = useRef(new THREE.Vector3(0, 1.6, 0));
 
   const session = useQuery(
     api.sessions.getWithUrls,
@@ -79,6 +173,104 @@ function MobileARContent(): React.ReactElement {
   );
 
   const sceneGraph = session?.sceneGraph as SceneGraph | undefined;
+
+  // Create walls for the room
+  const createWalls = useCallback((
+    scene: THREE.Scene,
+    width: number,
+    depth: number,
+    height: number,
+    wallColor: string = "#f5f5f0"
+  ) => {
+    const wallMaterial = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(wallColor),
+      side: THREE.DoubleSide,
+      roughness: 0.9,
+      metalness: 0,
+    });
+
+    // North wall (back)
+    const northWall = new THREE.Mesh(
+      new THREE.PlaneGeometry(width, height),
+      wallMaterial
+    );
+    northWall.position.set(0, height / 2, -depth / 2);
+    scene.add(northWall);
+
+    // South wall (front)
+    const southWall = new THREE.Mesh(
+      new THREE.PlaneGeometry(width, height),
+      wallMaterial
+    );
+    southWall.position.set(0, height / 2, depth / 2);
+    southWall.rotation.y = Math.PI;
+    scene.add(southWall);
+
+    // East wall (right)
+    const eastWall = new THREE.Mesh(
+      new THREE.PlaneGeometry(depth, height),
+      wallMaterial
+    );
+    eastWall.position.set(width / 2, height / 2, 0);
+    eastWall.rotation.y = -Math.PI / 2;
+    scene.add(eastWall);
+
+    // West wall (left)
+    const westWall = new THREE.Mesh(
+      new THREE.PlaneGeometry(depth, height),
+      wallMaterial
+    );
+    westWall.position.set(-width / 2, height / 2, 0);
+    westWall.rotation.y = Math.PI / 2;
+    scene.add(westWall);
+  }, []);
+
+  // Create ceiling for the room
+  const createCeiling = useCallback((
+    scene: THREE.Scene,
+    width: number,
+    depth: number,
+    height: number,
+    ceilingColor: string = "#ffffff"
+  ) => {
+    const ceilingMaterial = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(ceilingColor),
+      side: THREE.DoubleSide,
+      roughness: 0.95,
+      metalness: 0,
+    });
+
+    const ceiling = new THREE.Mesh(
+      new THREE.PlaneGeometry(width, depth),
+      ceilingMaterial
+    );
+    ceiling.position.set(0, height, 0);
+    ceiling.rotation.x = Math.PI / 2;
+    scene.add(ceiling);
+  }, []);
+
+  // Create floor for the room
+  const createFloor = useCallback((
+    scene: THREE.Scene,
+    width: number,
+    depth: number,
+    floorColor: string = "#e8e4d9"
+  ) => {
+    const floorMaterial = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(floorColor),
+      side: THREE.DoubleSide,
+      roughness: 0.8,
+      metalness: 0,
+    });
+
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(width, depth),
+      floorMaterial
+    );
+    floor.position.set(0, 0, 0);
+    floor.rotation.x = -Math.PI / 2;
+    scene.add(floor);
+  }, []);
 
   // Initialize Three.js scene
   const initScene = useCallback(() => {
@@ -93,10 +285,8 @@ function MobileARContent(): React.ReactElement {
       0.1,
       1000
     );
-    // Position user at south side of room looking north (toward furniture)
-    // This gives a natural "entering the room" perspective
-    camera.position.set(0, 1.6, 3); // Eye level, 3m from center (back of room)
-    camera.lookAt(0, 1, 0); // Look toward room center
+    // Position at center of room, eye level
+    camera.position.copy(cameraPositionRef.current);
 
     const renderer = new THREE.WebGLRenderer({
       canvas: canvasRef.current,
@@ -108,12 +298,17 @@ function MobileARContent(): React.ReactElement {
     renderer.setClearColor(0x000000, 0);
 
     // Add lighting
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
     scene.add(ambientLight);
 
-    const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+    const directionalLight = new THREE.DirectionalLight(0xffffff, 0.6);
     directionalLight.position.set(5, 10, 5);
     scene.add(directionalLight);
+
+    // Add fill light from below for better visibility
+    const fillLight = new THREE.DirectionalLight(0xffffff, 0.3);
+    fillLight.position.set(-3, 2, -3);
+    scene.add(fillLight);
 
     sceneRef.current = scene;
     cameraRef.current = camera;
@@ -255,20 +450,15 @@ function MobileARContent(): React.ReactElement {
 
     const scene = sceneRef.current;
     const { room, objects } = sceneGraph;
+    const roomHeight = room.height || 2.8;
 
     setTotalModels(objects.length);
     setLoadedCount(0);
 
-    // Add a subtle floor grid for reference
-    const gridHelper = new THREE.GridHelper(
-      Math.max(room.width, room.depth),
-      10,
-      0x444444,
-      0x222222
-    );
-    gridHelper.material.opacity = 0.3;
-    gridHelper.material.transparent = true;
-    scene.add(gridHelper);
+    // Add floor, walls, and ceiling
+    createFloor(scene, room.width, room.depth);
+    createWalls(scene, room.width, room.depth, roomHeight);
+    createCeiling(scene, room.width, room.depth, roomHeight);
 
     // Calculate positions for all furniture
     const positions = calculatePositions(room, objects);
@@ -282,24 +472,44 @@ function MobileARContent(): React.ReactElement {
     }
 
     console.log("[AR] Scene built with", scene.children.length, "objects");
-  }, [sceneGraph, calculatePositions, loadModel]);
+  }, [sceneGraph, calculatePositions, loadModel, createFloor, createWalls, createCeiling]);
 
-  // Handle device orientation
+  // Handle device orientation with smooth interpolation
+  // Uses a gravity-aligned approach for proper AR experience
   const handleDeviceOrientation = useCallback((event: DeviceOrientationEvent) => {
-    if (!cameraRef.current) return;
+    if (!cameraRef.current || !isCalibrated.current) return;
 
-    const alpha = event.alpha || 0; // Z-axis rotation (compass)
-    const beta = event.beta || 0;   // X-axis rotation (front/back tilt)
-    const gamma = event.gamma || 0; // Y-axis rotation (left/right tilt)
+    const alpha = event.alpha || 0; // Compass heading (0-360)
+    const beta = event.beta || 0;   // Front-back tilt (-180 to 180, 90 = phone upright)
+    const gamma = event.gamma || 0; // Left-right tilt (-90 to 90)
 
-    // Convert to radians
-    const alphaRad = THREE.MathUtils.degToRad(alpha - calibrationOffsetRef.current);
-    const betaRad = THREE.MathUtils.degToRad(beta);
-    const gammaRad = THREE.MathUtils.degToRad(gamma);
+    // Calculate yaw (horizontal rotation) relative to calibration heading
+    // When looking at feet during calibration, alpha gives us the "forward" direction
+    let yaw = alpha - calibrationAlphaRef.current;
+    // Normalize to -180 to 180
+    while (yaw > 180) yaw -= 360;
+    while (yaw < -180) yaw += 360;
 
-    // Set camera rotation using Euler angles (YXZ order for device orientation)
-    const euler = new THREE.Euler(betaRad, alphaRad, -gammaRad, "YXZ");
-    cameraRef.current.quaternion.setFromEuler(euler);
+    // Calculate pitch (vertical look angle)
+    // beta = 90 means phone is upright (looking at horizon)
+    // beta < 90 means phone tilted back (looking up at ceiling)
+    // beta > 90 means phone tilted forward (looking down at floor)
+    // We want: looking straight = 0, looking up = negative, looking down = positive
+    let pitch = beta - 90;
+
+    // Clamp pitch to prevent gimbal issues
+    pitch = THREE.MathUtils.clamp(pitch, -85, 85);
+
+    // Account for gamma (phone tilted left/right) affecting the yaw when looking up/down
+    // This corrects drift when the phone is tilted sideways
+    const gammaCorrection = gamma * Math.sin(THREE.MathUtils.degToRad(beta));
+    yaw -= gammaCorrection * 0.5;
+
+    // Set target rotation (in radians)
+    targetRotationRef.current = {
+      x: THREE.MathUtils.degToRad(pitch),
+      y: THREE.MathUtils.degToRad(yaw),
+    };
   }, []);
 
   // Start camera
@@ -352,29 +562,109 @@ function MobileARContent(): React.ReactElement {
       // Start listening to device orientation
       window.addEventListener("deviceorientation", handleDeviceOrientation);
 
-      // Start render loop
+      // Get room bounds for movement clamping
+      const roomWidth = sceneGraph?.room.width || 5;
+      const roomDepth = sceneGraph?.room.depth || 5;
+      const moveSpeed = 0.05;
+      const smoothingFactor = 0.15; // Higher = smoother but slower response
+
+      // Start render loop with smooth interpolation and movement
       const animate = () => {
         animationFrameRef.current = requestAnimationFrame(animate);
         if (rendererRef.current && sceneRef.current && cameraRef.current) {
+          // Smooth camera rotation interpolation (lerp on euler angles)
+          currentRotationRef.current.x += (targetRotationRef.current.x - currentRotationRef.current.x) * smoothingFactor;
+          currentRotationRef.current.y += (targetRotationRef.current.y - currentRotationRef.current.y) * smoothingFactor;
+
+          // Apply rotation to camera (pitch on X, yaw on Y)
+          cameraRef.current.rotation.set(
+            currentRotationRef.current.x,
+            currentRotationRef.current.y,
+            0,
+            "YXZ"
+          );
+
+          // Handle movepad movement
+          const moveX = moveInputRef.current.x;
+          const moveY = moveInputRef.current.y;
+
+          if (Math.abs(moveX) > 0.01 || Math.abs(moveY) > 0.01) {
+            // Get camera yaw angle for horizontal movement direction
+            const yaw = currentRotationRef.current.y;
+
+            // Calculate forward and right vectors based on yaw only (ignore pitch)
+            const forward = new THREE.Vector3(
+              -Math.sin(yaw),
+              0,
+              -Math.cos(yaw)
+            );
+            const right = new THREE.Vector3(
+              Math.cos(yaw),
+              0,
+              -Math.sin(yaw)
+            );
+
+            // Calculate movement
+            const movement = new THREE.Vector3();
+            movement.addScaledVector(forward, -moveY * moveSpeed);
+            movement.addScaledVector(right, moveX * moveSpeed);
+
+            // Update position with bounds checking
+            cameraPositionRef.current.add(movement);
+
+            // Clamp to room bounds (with padding)
+            const padding = 0.3;
+            cameraPositionRef.current.x = THREE.MathUtils.clamp(
+              cameraPositionRef.current.x,
+              -roomWidth / 2 + padding,
+              roomWidth / 2 - padding
+            );
+            cameraPositionRef.current.z = THREE.MathUtils.clamp(
+              cameraPositionRef.current.z,
+              -roomDepth / 2 + padding,
+              roomDepth / 2 - padding
+            );
+
+            cameraRef.current.position.copy(cameraPositionRef.current);
+          }
+
           rendererRef.current.render(sceneRef.current, cameraRef.current);
         }
       };
       animate();
 
       setState("calibrating");
-      setStatusMessage("Point phone at room center, then tap Calibrate");
+      setStatusMessage("Calibration Required");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to start AR");
       setState("error");
     }
   };
 
-  // Calibrate orientation
+  // Handle movepad input
+  const handleMoveInput = useCallback((dx: number, dy: number) => {
+    moveInputRef.current = { x: dx, y: dy };
+  }, []);
+
+  // Calibrate orientation - captures compass heading when looking at feet
+  // After calibration, that direction becomes "forward" (north in scene, toward furniture)
   const calibrate = () => {
-    // Get current alpha (compass heading) as offset
     const handler = (event: DeviceOrientationEvent) => {
-      calibrationOffsetRef.current = event.alpha || 0;
+      const alpha = event.alpha || 0;
+      const beta = event.beta || 0;
+
+      // Store the compass heading as our "forward" reference
+      // This is the direction user is facing when looking at their feet
+      calibrationAlphaRef.current = alpha;
+
+      // Initialize rotations to start looking straight ahead (pitch = 0)
+      currentRotationRef.current = { x: 0, y: 0 };
+      targetRotationRef.current = { x: 0, y: 0 };
+
+      isCalibrated.current = true;
       window.removeEventListener("deviceorientation", handler);
+
+      console.log("[AR] Calibrated - forward heading:", alpha, "beta was:", beta);
     };
     window.addEventListener("deviceorientation", handler, { once: true });
 
@@ -532,19 +822,34 @@ function MobileARContent(): React.ReactElement {
             </div>
           </div>
 
-          {/* Calibration crosshair */}
+          {/* Calibration instructions */}
           {state === "calibrating" && (
-            <div className="fixed inset-0 flex items-center justify-center pointer-events-none">
-              <div className="w-16 h-16 relative">
-                <div className="absolute inset-0 border-2 border-green-400 rounded-full animate-pulse" />
-                <div className="absolute top-1/2 left-0 right-0 h-0.5 bg-green-400" />
-                <div className="absolute left-1/2 top-0 bottom-0 w-0.5 bg-green-400" />
+            <div className="fixed inset-0 flex flex-col items-center justify-center pointer-events-none">
+              <div className="bg-black/60 rounded-2xl p-6 mx-6 text-center">
+                <div className="w-20 h-20 mx-auto mb-4 relative">
+                  <div className="absolute inset-0 border-2 border-green-400 rounded-full animate-pulse" />
+                  <svg className="w-full h-full text-green-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+                    <path d="M12 22c5.523 0 10-4.477 10-10S17.523 2 12 2 2 6.477 2 12s4.477 10 10 10z" />
+                    <path d="M12 18v-6M12 8v.01" strokeLinecap="round" />
+                  </svg>
+                </div>
+                <p className="text-white text-lg font-medium mb-2">Point at Your Feet</p>
+                <p className="text-white/70 text-sm">
+                  Stand in the center of the room and point your phone straight down at your feet, then tap Set Anchor Point
+                </p>
               </div>
             </div>
           )}
 
+          {/* Movepad - bottom left when viewing */}
+          {state === "viewing" && (
+            <div className="fixed bottom-24 left-6" style={{ zIndex: 10 }}>
+              <Movepad onMove={handleMoveInput} />
+            </div>
+          )}
+
           {/* Bottom controls */}
-          <div className="fixed bottom-0 left-0 right-0 p-6 bg-gradient-to-t from-black/70 to-transparent">
+          <div className="fixed bottom-0 left-0 right-0 p-6 bg-gradient-to-t from-black/70 to-transparent" style={{ zIndex: 5 }}>
             {state === "calibrating" && (
               <button
                 onClick={calibrate}
@@ -554,12 +859,14 @@ function MobileARContent(): React.ReactElement {
               </button>
             )}
             {state === "viewing" && (
-              <button
-                onClick={() => window.location.reload()}
-                className="w-full bg-white/20 text-white font-medium py-4 rounded-xl border border-white/30"
-              >
-                Exit Future View
-              </button>
+              <div className="flex items-center justify-end">
+                <button
+                  onClick={() => window.location.reload()}
+                  className="bg-white/20 text-white font-medium px-6 py-3 rounded-xl border border-white/30"
+                >
+                  Exit
+                </button>
+              </div>
             )}
           </div>
         </>
