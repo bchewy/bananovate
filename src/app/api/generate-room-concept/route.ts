@@ -11,6 +11,7 @@ import {
   mapWallsToCardinal,
   calculateRoomDimensions,
 } from "@/lib/wall-feature-utils";
+import { validateAndFixLayout } from "@/lib/furniture-layout";
 
 // Valid furniture categories and their variants (must match 3D assets)
 const VALID_FURNITURE: Record<FurnitureCategory, string[]> = {
@@ -21,6 +22,36 @@ const VALID_FURNITURE: Record<FurnitureCategory, string[]> = {
   shelving: ["low", "tall", "industrial"],
   side_table: ["small", "record"],
   rug: ["small"],
+};
+
+// Furniture dimensions in meters [width, depth] - from kaelan/assetResolver.js
+// Used to inform AI placement and post-process collision detection
+const FURNITURE_DIMENSIONS: Record<string, { w: number; d: number }> = {
+  // Sofas
+  "sofa.compact": { w: 1.8, d: 0.9 },
+  "sofa.standard": { w: 2.4, d: 2.4 }, // L-shaped sectional
+  "sofa.luxury": { w: 2.2, d: 1.0 },
+  "sofa.lounge": { w: 0.9, d: 0.95 },
+  // TV Consoles
+  "tv_console.compact": { w: 1.2, d: 0.4 },
+  "tv_console.standard": { w: 1.8, d: 0.45 },
+  "tv_console.low": { w: 1.8, d: 0.45 },
+  // Coffee Tables
+  "coffee_table.small": { w: 0.9, d: 0.6 },
+  "coffee_table.standard": { w: 1.2, d: 0.7 },
+  "coffee_table.glass": { w: 1.1, d: 0.65 },
+  // Lamps
+  "floor_lamp.minimal": { w: 0.3, d: 0.3 },
+  "floor_lamp.arc": { w: 0.4, d: 0.4 },
+  // Shelving
+  "shelving.low": { w: 1.0, d: 0.35 },
+  "shelving.tall": { w: 1.0, d: 0.35 },
+  "shelving.industrial": { w: 1.2, d: 0.4 },
+  // Side Tables
+  "side_table.small": { w: 0.5, d: 0.5 },
+  "side_table.record": { w: 0.6, d: 0.5 },
+  // Rugs
+  "rug.small": { w: 1.5, d: 2.0 },
 };
 
 const VALID_MATERIALS: MaterialType[] = [
@@ -52,6 +83,18 @@ interface ConceptRequest {
 function formatFurnitureList(): string {
   return Object.entries(VALID_FURNITURE)
     .map(([category, variants]) => `- ${category}: ${variants.join(", ")}`)
+    .join("\n");
+}
+
+function formatFurnitureWithDimensions(): string {
+  return Object.entries(VALID_FURNITURE)
+    .map(([category, variants]) => {
+      const variantDetails = variants.map((v) => {
+        const dims = FURNITURE_DIMENSIONS[`${category}.${v}`];
+        return dims ? `${v} (${dims.w}m × ${dims.d}m)` : v;
+      });
+      return `- ${category}: ${variantDetails.join(", ")}`;
+    })
     .join("\n");
 }
 
@@ -102,31 +145,37 @@ export async function POST(req: Request): Promise<NextResponse> {
     const prompt = `You are an interior designer creating a furniture layout for a ${style} style room.
 
 ROOM SPECIFICATIONS:
-- Dimensions: ${dimensions.widthM.toFixed(1)}m x ${dimensions.depthM.toFixed(1)}m, ${dimensions.heightM.toFixed(1)}m ceiling
+- Dimensions: ${dimensions.widthM.toFixed(1)}m wide (x-axis) × ${dimensions.depthM.toFixed(1)}m deep (z-axis), ${dimensions.heightM.toFixed(1)}m ceiling
+- Usable floor area: approximately ${(dimensions.widthM * dimensions.depthM).toFixed(1)} m²
 - Layout type: ${measurements.layoutType}
 - Wall features:
 ${wallFeatureDesc}
 
-AVAILABLE FURNITURE (you MUST only use these exact categories and variants):
-${formatFurnitureList()}
+AVAILABLE FURNITURE WITH DIMENSIONS (width × depth in meters):
+${formatFurnitureWithDimensions()}
 
 AVAILABLE MATERIALS:
 ${formatMaterialList()}
 
-FURNITURE PLACEMENT RULES:
-- TV console should be against a wall (preferably facing main seating)
-- Sofa typically faces TV console or focal point
-- Coffee table goes in front of sofa, centered
-- Floor lamps go in corners or beside seating
-- Rugs should be under seating areas
-- Don't block doors or openings
-- Side tables go next to seating
-- Shelving goes against walls
+CRITICAL PLACEMENT RULES:
+1. NO OVERLAPS - Each piece occupies physical space. Calculate positions so furniture doesn't overlap.
+2. WALL CLEARANCE - Items against walls need ~0.3m offset from wall edge. Wall-adjacent x/z should be ±0.7 to ±0.85, NOT ±1.0.
+3. WALKWAY SPACE - Leave at least 0.8m clearance between furniture pieces for walking paths.
+4. ROOM BOUNDS - All furniture must fit within the room. Consider piece dimensions when placing near edges.
+5. TV console should be against a wall (preferably facing main seating)
+6. Sofa typically faces TV console or focal point  
+7. Coffee table goes in front of sofa with 0.4m gap
+8. Floor lamps go in corners or beside seating
+9. Rugs go under seating area (can overlap with furniture above it)
+10. Side tables go adjacent to seating
+11. Shelving goes against walls
+12. Don't block doors or openings
 
 POSITION COORDINATES:
-- x: -1 (west wall) to 1 (east wall)
-- z: -1 (north wall) to 1 (south wall)
-- Use primaryWall to indicate which wall furniture is against/facing
+- x: -1.0 = west wall, 0 = center, +1.0 = east wall
+- z: -1.0 = north wall, 0 = center, +1.0 = south wall
+- These are NORMALIZED coordinates. x=-0.8 with room width ${dimensions.widthM.toFixed(1)}m = ${(0.8 * dimensions.widthM / 2).toFixed(2)}m from center toward west.
+- Use primaryWall to indicate which wall furniture faces toward or is placed against.
 
 Return ONLY valid JSON (no markdown, no explanation) matching this exact schema:
 
@@ -228,11 +277,32 @@ Choose 4-6 furniture pieces that work well together for this ${style} style room
       return true;
     });
 
+    // Recalculate room dimensions with furniture-aware minimum size
+    const finalDimensions = calculateRoomDimensions(
+      {
+        walls: measurements.walls,
+        floorAreaRangeM2: measurements.floorAreaRangeM2,
+        ceilingHeight: measurements.ceilingHeight,
+      },
+      validatedFurniture.map((f) => ({ id: f.id, variant: f.variant }))
+    );
+
+    // Run collision detection and fix overlaps
+    const { furniture: fixedFurniture, fixes } = validateAndFixLayout(
+      validatedFurniture,
+      finalDimensions.widthM,
+      finalDimensions.depthM
+    );
+
+    if (fixes.length > 0) {
+      console.log("[RoomConcept API] Layout fixes applied:", fixes);
+    }
+
     // Build final concept
     const roomConcept: RoomConcept = {
       version: 1,
       style,
-      furniture: validatedFurniture,
+      furniture: fixedFurniture,
       colors: conceptData.colors || {
         wallPrimary: "#FFFFFF",
         floor: "#D4A574",
@@ -241,14 +311,16 @@ Choose 4-6 furniture pieces that work well together for this ${style} style room
         woodTone: "#6B4423",
       },
       layoutNotes: conceptData.layoutNotes || "",
-      roomDimensions: dimensions,
+      roomDimensions: finalDimensions,
       wallFeatures,
     };
 
     console.log(
       "[RoomConcept API] Generated concept with",
       roomConcept.furniture.length,
-      "furniture pieces"
+      "furniture pieces,",
+      "room size:",
+      `${finalDimensions.widthM.toFixed(1)}m x ${finalDimensions.depthM.toFixed(1)}m`
     );
 
     return NextResponse.json({ roomConcept });

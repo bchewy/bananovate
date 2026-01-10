@@ -230,14 +230,30 @@ Generate a photorealistic interior design image, NOT a 3D render.`;
     let response;
     let lastError: Error | null = null;
     const maxRetries = 3;
+    const timeoutMs = 90000; // 90 second timeout per attempt (image gen is slow)
+    
+    // Helper to add timeout to a promise
+    const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> => {
+      return Promise.race([
+        promise,
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("Request timed out")), ms)
+        ),
+      ]);
+    };
     
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       try {
         console.log(`[MakeoverV2 API] Attempt ${attempt}/${maxRetries}...`);
-        response = await ai.models.generateContent({
-          model: "gemini-2.5-flash-image",
-          contents,
-        });
+        
+        response = await withTimeout(
+          ai.models.generateContent({
+            model: "gemini-2.5-flash-image",
+            contents,
+          }),
+          timeoutMs
+        );
+        
         console.log("[MakeoverV2 API] Got response from Gemini");
         break; // Success, exit retry loop
       } catch (err) {
@@ -245,11 +261,12 @@ Generate a photorealistic interior design image, NOT a 3D render.`;
         const isRetryable = lastError.message.includes("503") || 
                            lastError.message.includes("429") ||
                            lastError.message.includes("UNAVAILABLE") ||
-                           lastError.message.includes("Deadline expired");
+                           lastError.message.includes("Deadline expired") ||
+                           lastError.message.includes("timed out");
         
         if (isRetryable && attempt < maxRetries) {
           const delay = Math.pow(2, attempt) * 1000; // 2s, 4s, 8s
-          console.log(`[MakeoverV2 API] Retryable error, waiting ${delay/1000}s before retry...`);
+          console.log(`[MakeoverV2 API] Retryable error (${lastError.message.slice(0, 50)}), waiting ${delay/1000}s before retry...`);
           await new Promise(resolve => setTimeout(resolve, delay));
         } else {
           throw lastError;

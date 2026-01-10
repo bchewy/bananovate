@@ -4,6 +4,7 @@ import type {
   RoomConcept,
   WallFeature,
 } from "./types";
+import { calculateMinimumRoomSize } from "./furniture-layout";
 
 // Which walls are visible from each corner perspective
 export const WALL_VISIBILITY: Record<
@@ -220,12 +221,16 @@ export function mapWallsToCardinal(
 /**
  * Calculate room dimensions from scaled measurements
  * Uses actual measured values without artificial caps
+ * Optionally enforces minimum size based on furniture that will be placed
  */
-export function calculateRoomDimensions(measurements: {
-  walls: Array<{ lengthRangeMm: { min: number; max: number } }>;
-  floorAreaRangeM2?: { min: number; max: number };
-  ceilingHeight: "low" | "standard" | "high";
-}): { widthM: number; depthM: number; heightM: number } {
+export function calculateRoomDimensions(
+  measurements: {
+    walls: Array<{ lengthRangeMm: { min: number; max: number } }>;
+    floorAreaRangeM2?: { min: number; max: number };
+    ceilingHeight: "low" | "standard" | "high";
+  },
+  furniture?: Array<{ id: string; variant: string }>
+): { widthM: number; depthM: number; heightM: number } {
   const wallLengths = measurements.walls.map((w) => {
     const avgMm = (w.lengthRangeMm.min + w.lengthRangeMm.max) / 2;
     return avgMm / 1000; // Convert to meters
@@ -248,9 +253,16 @@ export function calculateRoomDimensions(measurements: {
     }
   }
 
-  // Only apply minimum thresholds (no max caps - rooms can be large)
-  widthM = Math.max(2, widthM);
-  depthM = Math.max(2, depthM);
+  // Calculate minimum room size based on furniture if provided
+  if (furniture && furniture.length > 0) {
+    const minSize = calculateMinimumRoomSize(furniture);
+    widthM = Math.max(widthM, minSize.minWidth);
+    depthM = Math.max(depthM, minSize.minDepth);
+  }
+
+  // Apply absolute minimum thresholds (no max caps - rooms can be large)
+  widthM = Math.max(3, widthM); // Raised from 2 to 3 for realistic room size
+  depthM = Math.max(3, depthM);
 
   const heightMap = { low: 2.4, standard: 2.6, high: 3.0 };
   const heightM = heightMap[measurements.ceilingHeight] || 2.6;
