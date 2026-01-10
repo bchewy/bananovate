@@ -226,12 +226,40 @@ Generate a photorealistic interior design image, NOT a 3D render.`;
       prompt,
     ];
 
-    const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash-image",
-      contents,
-    });
-
-    console.log("[MakeoverV2 API] Got response from Gemini");
+    // Retry logic for transient failures (503, 429, etc.)
+    let response;
+    let lastError: Error | null = null;
+    const maxRetries = 3;
+    
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
+        console.log(`[MakeoverV2 API] Attempt ${attempt}/${maxRetries}...`);
+        response = await ai.models.generateContent({
+          model: "gemini-2.5-flash-image",
+          contents,
+        });
+        console.log("[MakeoverV2 API] Got response from Gemini");
+        break; // Success, exit retry loop
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error(String(err));
+        const isRetryable = lastError.message.includes("503") || 
+                           lastError.message.includes("429") ||
+                           lastError.message.includes("UNAVAILABLE") ||
+                           lastError.message.includes("Deadline expired");
+        
+        if (isRetryable && attempt < maxRetries) {
+          const delay = Math.pow(2, attempt) * 1000; // 2s, 4s, 8s
+          console.log(`[MakeoverV2 API] Retryable error, waiting ${delay/1000}s before retry...`);
+          await new Promise(resolve => setTimeout(resolve, delay));
+        } else {
+          throw lastError;
+        }
+      }
+    }
+    
+    if (!response) {
+      throw lastError || new Error("Failed to get response after retries");
+    }
 
     const candidate = response.candidates?.[0];
     if (!candidate?.content?.parts) {

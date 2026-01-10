@@ -178,19 +178,46 @@ function ResultsContent(): React.ReactElement {
             continue;
           }
 
-          const response = await fetch("/api/generate-makeover-v2", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              imageBase64,
-              roomConcept,
-              style: styleName,
-            }),
-          });
+          // Retry wrapper for transient failures
+          let data = null;
+          let lastError = null;
+          const maxClientRetries = 2;
+          
+          for (let attempt = 1; attempt <= maxClientRetries; attempt++) {
+            try {
+              const controller = new AbortController();
+              const timeoutId = setTimeout(() => controller.abort(), 120000); // 2min timeout
+              
+              const response = await fetch("/api/generate-makeover-v2", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  imageBase64,
+                  roomConcept,
+                  style: styleName,
+                }),
+                signal: controller.signal,
+              });
+              
+              clearTimeout(timeoutId);
+              data = await response.json();
+              
+              if (data.error && attempt < maxClientRetries) {
+                console.warn(`[Results] Makeover ${i + 1} attempt ${attempt} failed: ${data.error}, retrying...`);
+                await new Promise(r => setTimeout(r, 2000 * attempt));
+                continue;
+              }
+              break;
+            } catch (fetchErr) {
+              lastError = fetchErr;
+              if (attempt < maxClientRetries) {
+                console.warn(`[Results] Makeover ${i + 1} attempt ${attempt} network error, retrying...`);
+                await new Promise(r => setTimeout(r, 2000 * attempt));
+              }
+            }
+          }
 
-          const data = await response.json();
-
-          if (data.imageBase64) {
+          if (data?.imageBase64) {
             console.log(`[Results] Uploading makeover ${i + 1} to storage...`);
             const storageId = await uploadImage(data.imageBase64);
 
@@ -201,7 +228,7 @@ function ResultsContent(): React.ReactElement {
             });
             console.log(`[Results] Makeover ${i + 1} saved`);
           } else {
-            console.error(`Failed to generate makeover ${i + 1}:`, data.textResponse || data.error);
+            console.error(`Failed to generate makeover ${i + 1}:`, data?.textResponse || data?.error || lastError);
           }
         } catch (err) {
           console.error(`Error generating makeover ${i + 1}:`, err);
