@@ -152,6 +152,13 @@ function MakeoverContent(): React.ReactElement {
             )}
           </div>
 
+          <button
+            onClick={() => router.push(`/room-3d?session=${sessionIdParam}`)}
+            className="w-full rounded-full bg-gradient-to-r from-purple-600 to-blue-600 py-4 text-base font-semibold text-white transition-all hover:from-purple-700 hover:to-blue-700 shadow-lg mb-3"
+          >
+            View in 3D Room
+          </button>
+
           <div className="flex gap-3">
             <button
               onClick={() => router.push(`/results?session=${sessionIdParam}`)}
