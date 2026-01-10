@@ -205,3 +205,21 @@ export function resetForRetry(): void {
   console.log("[GeminiConnection] Resetting for retry");
   disconnect();
 }
+
+export async function startMicrophone(): Promise<void> {
+  if (state.client) {
+    await state.client.startMicrophone();
+  }
+}
+
+export function stopMicrophone(): void {
+  if (state.client) {
+    state.client.stopMicrophone();
+  }
+}
+
+export function setMicEnabled(enabled: boolean): void {
+  if (state.client) {
+    state.client.setMicEnabled(enabled);
+  }
+}

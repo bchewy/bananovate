@@ -3,30 +3,43 @@
 import { useState } from "react";
 
 interface BeforeAfterProps {
-  beforeImage: string;
-  afterImage: string;
+  beforeImage?: string;
+  afterImage?: string;
+  beforeUrl?: string;
+  afterUrl?: string;
   styleName: string;
+}
+
+function getImageSrc(base64?: string, url?: string): string {
+  if (url) return url;
+  if (base64) return `data:image/jpeg;base64,${base64}`;
+  return "";
 }
 
 export function BeforeAfter({
   beforeImage,
   afterImage,
+  beforeUrl,
+  afterUrl,
   styleName,
 }: BeforeAfterProps): React.ReactElement {
   const [showAfter, setShowAfter] = useState(true);
+
+  const beforeSrc = getImageSrc(beforeImage, beforeUrl);
+  const afterSrc = getImageSrc(afterImage, afterUrl);
 
   return (
     <div className="space-y-4">
       <div className="relative aspect-[4/3] w-full overflow-hidden rounded-xl bg-zinc-900">
         <img
-          src={`data:image/jpeg;base64,${beforeImage}`}
+          src={beforeSrc}
           alt="Original room"
           className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ${
             showAfter ? "opacity-0" : "opacity-100"
           }`}
         />
         <img
-          src={`data:image/jpeg;base64,${afterImage}`}
+          src={afterSrc}
           alt={`Room with ${styleName} style`}
           className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ${
             showAfter ? "opacity-100" : "opacity-0"

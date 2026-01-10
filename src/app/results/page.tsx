@@ -7,6 +7,7 @@ import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { RoomSketch } from "@/components/room-sketch";
 import { StylePicker } from "@/components/style-picker";
+import { useConvexUpload } from "@/hooks/use-convex-upload";
 import { STYLES, type StyleId, type ScaledMeasurements, type Keyframe } from "@/lib/types";
 
 function ResultsContent(): React.ReactElement {
@@ -15,14 +16,17 @@ function ResultsContent(): React.ReactElement {
   const sessionIdParam = searchParams.get("session");
 
   const session = useQuery(
-    api.sessions.get,
+    api.sessions.getWithUrls,
     sessionIdParam ? { id: sessionIdParam as Id<"sessions"> } : "skip"
   );
   const startGeneration = useMutation(api.sessions.startGeneration);
   const addMakeoverImage = useMutation(api.sessions.addMakeoverImage);
   const completeGeneration = useMutation(api.sessions.completeGeneration);
+  const setMeasurementsMutation = useMutation(api.sessions.setMeasurements);
+  const { uploadImage } = useConvexUpload();
 
   const [selectedStyle, setSelectedStyle] = useState<StyleId | null>(null);
+  const [localMeasurements, setLocalMeasurements] = useState<ScaledMeasurements | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [generationStatus, setGenerationStatus] = useState<string>("");
 
@@ -31,6 +35,26 @@ function ResultsContent(): React.ReactElement {
       router.push(`/makeover?session=${sessionIdParam}`);
     }
   }, [session?.status, sessionIdParam, router]);
+
+  useEffect(() => {
+    if (session?.scaledMeasurements && !localMeasurements) {
+      setLocalMeasurements(session.scaledMeasurements as ScaledMeasurements);
+    }
+  }, [session?.scaledMeasurements, localMeasurements]);
+
+  const handleMeasurementsUpdate = async (updated: ScaledMeasurements): Promise<void> => {
+    setLocalMeasurements(updated);
+    if (sessionIdParam) {
+      try {
+        await setMeasurementsMutation({
+          id: sessionIdParam as Id<"sessions">,
+          measurements: updated,
+        });
+      } catch (err) {
+        console.error("Failed to save measurements:", err);
+      }
+    }
+  };
 
   if (!sessionIdParam) {
     return (
@@ -48,17 +72,15 @@ function ResultsContent(): React.ReactElement {
     );
   }
 
-  const measurements = session.scaledMeasurements as ScaledMeasurements | undefined;
-  const keyframes = (session.keyframes || []) as Keyframe[];
+  const keyframes = (session.keyframes || []) as unknown as Keyframe[];
 
-  const defaultMeasurements: ScaledMeasurements = {
-    walls: [],
-    floorAreaRangeM2: { min: 0, max: 0 },
-    ceilingHeight: "standard",
-    layoutType: "rectangular",
-  };
-
-  const displayMeasurements = measurements || defaultMeasurements;
+  const displayMeasurements: ScaledMeasurements = localMeasurements ||
+    (session.scaledMeasurements as ScaledMeasurements | undefined) || {
+      walls: [],
+      floorAreaRangeM2: { min: 0, max: 0 },
+      ceilingHeight: "standard",
+      layoutType: "rectangular",
+    };
 
   const handleGenerateAllMakeovers = async (): Promise<void> => {
     if (!selectedStyle || !sessionIdParam || keyframes.length === 0) return;
@@ -76,19 +98,36 @@ function ResultsContent(): React.ReactElement {
 
       for (let i = 0; i < keyframes.length; i++) {
         const keyframe = keyframes[i];
-        if (!keyframe.imageData) {
-          console.warn(`Skipping keyframe ${i} - no image data`);
-          continue;
-        }
 
         setGenerationStatus(`Generating makeover ${i + 1} of ${keyframes.length}...`);
 
         try {
+          let imageBase64 = keyframe.imageData;
+
+          if (!imageBase64 && keyframe.imageUrl) {
+            console.log(`[Results] Fetching image from URL for keyframe ${i}`);
+            const imgResponse = await fetch(keyframe.imageUrl);
+            const blob = await imgResponse.blob();
+            imageBase64 = await new Promise<string>((resolve) => {
+              const reader = new FileReader();
+              reader.onloadend = () => {
+                const base64 = (reader.result as string).split(",")[1];
+                resolve(base64);
+              };
+              reader.readAsDataURL(blob);
+            });
+          }
+
+          if (!imageBase64) {
+            console.warn(`Skipping keyframe ${i} - no image data`);
+            continue;
+          }
+
           const response = await fetch("/api/generate-makeover", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              imageBase64: keyframe.imageData,
+              imageBase64,
               style: styleName,
               roomContext,
             }),
@@ -97,10 +136,14 @@ function ResultsContent(): React.ReactElement {
           const data = await response.json();
 
           if (data.imageBase64) {
+            console.log(`[Results] Uploading makeover ${i + 1} to storage...`);
+            const storageId = await uploadImage(data.imageBase64);
+            console.log(`[Results] Uploaded with storageId: ${storageId}`);
+
             await addMakeoverImage({
               id: sessionIdParam as Id<"sessions">,
               keyframeIndex: i,
-              imageData: data.imageBase64,
+              storageId: storageId as Id<"_storage">,
             });
           } else {
             console.error(`Failed to generate makeover for keyframe ${i}:`, data.textResponse || data.error);
@@ -136,7 +179,11 @@ function ResultsContent(): React.ReactElement {
         </header>
 
         <div className="space-y-6">
-          <RoomSketch measurements={displayMeasurements} />
+          <RoomSketch
+              measurements={displayMeasurements}
+              onUpdate={handleMeasurementsUpdate}
+              editable={!isGenerating}
+            />
 
           <div className="rounded-xl bg-white p-4 shadow-lg dark:bg-zinc-800">
             <h3 className="mb-3 text-lg font-semibold text-zinc-900 dark:text-white">
@@ -144,21 +191,30 @@ function ResultsContent(): React.ReactElement {
             </h3>
             {keyframes.length > 0 ? (
               <div className="grid grid-cols-3 gap-2">
-                {keyframes.map((kf, i) => (
-                  <div
-                    key={i}
-                    className="relative aspect-square overflow-hidden rounded-lg ring-1 ring-zinc-200"
-                  >
-                    <img
-                      src={`data:image/jpeg;base64,${kf.imageData}`}
-                      alt={`View ${i + 1}`}
-                      className="h-full w-full object-cover"
-                    />
-                    <span className="absolute bottom-0 left-0 right-0 bg-black/50 py-1 text-center text-xs text-white">
-                      {kf.perspective}
-                    </span>
-                  </div>
-                ))}
+                {keyframes.map((kf, i) => {
+                  const imageSrc = kf.imageUrl || (kf.imageData ? `data:image/jpeg;base64,${kf.imageData}` : null);
+                  return (
+                    <div
+                      key={i}
+                      className="relative aspect-square overflow-hidden rounded-lg ring-1 ring-zinc-200"
+                    >
+                      {imageSrc ? (
+                        <img
+                          src={imageSrc}
+                          alt={`View ${i + 1}`}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <div className="h-full w-full bg-zinc-200 flex items-center justify-center">
+                          <span className="text-zinc-400 text-xs">Loading...</span>
+                        </div>
+                      )}
+                      <span className="absolute bottom-0 left-0 right-0 bg-black/50 py-1 text-center text-xs text-white">
+                        {kf.perspective}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             ) : (
               <div className="text-center py-8">

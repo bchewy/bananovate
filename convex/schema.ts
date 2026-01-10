@@ -17,7 +17,8 @@ export default defineSchema({
         v.object({
           perspective: v.string(),
           description: v.optional(v.string()),
-          imageData: v.string(),
+          imageData: v.optional(v.string()),
+          storageId: v.optional(v.id("_storage")),
           capturedAt: v.number(),
         })
       )
@@ -29,7 +30,8 @@ export default defineSchema({
       v.array(
         v.object({
           keyframeIndex: v.number(),
-          imageData: v.string(),
+          imageData: v.optional(v.string()),
+          storageId: v.optional(v.id("_storage")),
         })
       )
     ),

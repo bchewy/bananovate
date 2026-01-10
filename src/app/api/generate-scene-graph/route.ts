@@ -178,14 +178,30 @@ export async function POST(req: Request): Promise<NextResponse> {
 
     let parsed: { objects: SceneGraphObject[]; layout?: string; style_detected?: string };
     try {
-      const cleanJson = jsonText.replace(/```json\n?|\n?```/g, "").trim();
+      let cleanJson = jsonText
+        .replace(/```json\n?/g, "")
+        .replace(/```\n?/g, "")
+        .trim();
+
+      const jsonMatch = cleanJson.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        cleanJson = jsonMatch[0];
+      }
+
       parsed = JSON.parse(cleanJson);
     } catch (parseError) {
       console.error("[SceneGraph API] JSON parse error:", parseError);
-      return NextResponse.json(
-        { error: "Failed to parse scene graph JSON" },
-        { status: 500 }
-      );
+      console.error("[SceneGraph API] Full response was:", jsonText);
+
+      parsed = {
+        objects: [
+          { id: "sofa", variant: "standard", material: "fabric_grey", position: "center" },
+          { id: "coffee_table", variant: "standard", material: "wood_light", position: "center" },
+        ],
+        layout: "layout_a",
+        style_detected: style,
+      };
+      console.log("[SceneGraph API] Using fallback furniture");
     }
 
     if (!Array.isArray(parsed.objects)) {

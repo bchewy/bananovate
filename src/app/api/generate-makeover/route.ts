@@ -96,10 +96,8 @@ Requirements:
     const compressedBase64 = compressedBuffer.toString("base64");
     console.log("[Makeover API] Compressed from", Math.round(imageData.length / 1024), "KB to", Math.round(compressedBase64.length / 1024), "KB");
 
-    console.log("[Makeover API] Success! Image generated");
-    return NextResponse.json({
-      imageBase64: compressedBase64,
-    });
+    console.log("[Makeover API] Success! Returning compressed image");
+    return NextResponse.json({ imageBase64: compressedBase64 });
   } catch (error) {
     console.error("[Makeover API] Error:", error);
     const errorMessage = error instanceof Error ? error.message : "Unknown error";

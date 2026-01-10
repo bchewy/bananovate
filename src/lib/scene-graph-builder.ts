@@ -1,7 +1,13 @@
+export interface FloorPoint {
+  x: number;
+  z: number;
+}
+
 export interface SceneGraphRoom {
   width: number;
   depth: number;
   height: number;
+  floorPolygon?: FloorPoint[];
 }
 
 export interface SceneGraphObject {
