@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useMemo } from "react";
+import { Suspense, useMemo, useCallback } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { useQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
@@ -9,8 +9,31 @@ import type { SceneGraph, SceneGraphObject } from "@/lib/scene-graph-builder";
 import {
   getFurnitureInfo,
   formatMaterialName,
+  formatPriceRange,
   type SearchUrls,
+  type PriceRange,
 } from "@/lib/furniture-catalog";
+
+function escapeCSV(value: string): string {
+  if (value.includes(",") || value.includes('"') || value.includes("\n")) {
+    return `"${value.replace(/"/g, '""')}"`;
+  }
+  return value;
+}
+
+function generateCSV(items: ShoppingItem[]): string {
+  const headers = ["Item Name", "Category", "Material", "Price Range", "Shopee Link", "Lazada Link"];
+  const rows = items.map((item) => [
+    escapeCSV(item.displayName),
+    escapeCSV(item.category),
+    escapeCSV(item.materialDisplay),
+    escapeCSV(item.priceRangeDisplay),
+    escapeCSV(item.searchUrls.shopee),
+    escapeCSV(item.searchUrls.lazada),
+  ]);
+
+  return [headers.join(","), ...rows.map((row) => row.join(","))].join("\n");
+}
 
 interface ShoppingItem {
   id: string;
@@ -20,6 +43,8 @@ interface ShoppingItem {
   materialDisplay: string;
   isCustom: boolean;
   searchUrls: SearchUrls;
+  priceRange: PriceRange | null;
+  priceRangeDisplay: string;
 }
 
 function ShoppingItemCard({ item }: { item: ShoppingItem }): React.ReactElement {
@@ -30,6 +55,9 @@ function ShoppingItemCard({ item }: { item: ShoppingItem }): React.ReactElement 
           <h3 className="font-medium text-white">{item.displayName}</h3>
           <p className="text-sm text-zinc-400">
             {item.isCustom ? "Custom furniture" : item.materialDisplay}
+          </p>
+          <p className="text-sm text-green-400 mt-1">
+            {item.priceRangeDisplay}
           </p>
         </div>
         {item.isCustom && (
@@ -92,6 +120,8 @@ function ExportContent(): React.ReactElement {
         materialDisplay: formatMaterialName(obj.material),
         isCustom: info.isCustom,
         searchUrls: info.searchUrls,
+        priceRange: info.priceRange,
+        priceRangeDisplay: formatPriceRange(info.priceRange),
       };
     });
   }, [session?.sceneGraph]);
@@ -107,6 +137,21 @@ function ExportContent(): React.ReactElement {
     });
 
     return groups;
+  }, [shoppingItems]);
+
+  const handleExportCSV = useCallback(() => {
+    if (shoppingItems.length === 0) return;
+
+    const csv = generateCSV(shoppingItems);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "shopping-list.csv";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   }, [shoppingItems]);
 
   if (!sessionIdParam) {
@@ -150,12 +195,20 @@ function ExportContent(): React.ReactElement {
               from your room
             </p>
           </div>
-          <button
-            onClick={() => router.push(`/room-3d?session=${sessionIdParam}`)}
-            className="text-sm text-blue-400 hover:text-blue-300"
-          >
-            Back to 3D View
-          </button>
+          <div className="flex items-center gap-3">
+            <button
+              onClick={handleExportCSV}
+              className="text-sm text-green-400 hover:text-green-300"
+            >
+              Export CSV
+            </button>
+            <button
+              onClick={() => router.push(`/room-3d?session=${sessionIdParam}`)}
+              className="text-sm text-blue-400 hover:text-blue-300"
+            >
+              Back to 3D View
+            </button>
+          </div>
         </div>
       </header>
 

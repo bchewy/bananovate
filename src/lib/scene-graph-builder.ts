@@ -11,6 +11,7 @@ export interface SceneGraphRoom {
 }
 
 export interface SceneGraphObject {
+  
   id: string;
   variant: string;
   material: string;
