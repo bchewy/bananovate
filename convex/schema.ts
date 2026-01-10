@@ -39,6 +39,7 @@ export default defineSchema({
         completed: v.number(),
       })
     ),
+    sceneGraph: v.optional(v.any()),
     createdAt: v.number(),
   }),
 });

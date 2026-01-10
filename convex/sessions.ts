@@ -136,3 +136,15 @@ export const completeGeneration = mutation({
     });
   },
 });
+
+export const setSceneGraph = mutation({
+  args: {
+    id: v.id("sessions"),
+    sceneGraph: v.any(),
+  },
+  handler: async (ctx, args) => {
+    await ctx.db.patch(args.id, {
+      sceneGraph: args.sceneGraph,
+    });
+  },
+});

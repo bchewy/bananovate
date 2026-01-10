@@ -1,45 +1,136 @@
 "use client";
 
-import { Suspense, useMemo } from "react";
+import { Suspense, useState, useEffect, useCallback } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
-import { useQuery } from "convex/react";
+import { useQuery, useMutation } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { Room3DViewer } from "@/components/room-3d-viewer";
-import {
-  buildSceneGraph,
-  validateSceneGraph,
-} from "@/lib/scene-graph-builder";
-import type { ScaledMeasurements, StyleId } from "@/lib/types";
+import { validateSceneGraph } from "@/lib/scene-graph-builder";
+import type { SceneGraph } from "@/lib/scene-graph-builder";
+import type { ScaledMeasurements, Keyframe } from "@/lib/types";
+
+interface MakeoverImage {
+  keyframeIndex: number;
+  imageData: string;
+}
 
 function Room3DContent(): React.ReactElement {
   const searchParams = useSearchParams();
   const router = useRouter();
   const sessionIdParam = searchParams.get("session");
+  const forceRegenerate = searchParams.get("regenerate") === "true";
+
+  const [sceneGraph, setSceneGraph] = useState<SceneGraph | null>(null);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [hasRegenerated, setHasRegenerated] = useState(false);
 
   const session = useQuery(
     api.sessions.get,
     sessionIdParam ? { id: sessionIdParam as Id<"sessions"> } : "skip"
   );
 
-  const sceneGraph = useMemo(() => {
-    if (!session?.scaledMeasurements || !session?.selectedStyle) {
-      return null;
+  const setSceneGraphMutation = useMutation(api.sessions.setSceneGraph);
+
+  const generateSceneGraph = useCallback(async (
+    makeoverImage: string,
+    measurements: ScaledMeasurements,
+    style: string
+  ): Promise<SceneGraph | null> => {
+    try {
+      const response = await fetch("/api/generate-scene-graph", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          makeoverImageBase64: makeoverImage,
+          measurements,
+          style,
+        }),
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json();
+        throw new Error(errorData.error || "Failed to generate scene graph");
+      }
+
+      const data = await response.json();
+      return data.sceneGraph;
+    } catch (err) {
+      console.error("[Room3D] Scene graph generation error:", err);
+      throw err;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!session || isGenerating || sceneGraph) return;
+
+    const shouldUseCache = !forceRegenerate || hasRegenerated;
+
+    if (session.sceneGraph && shouldUseCache) {
+      const storedGraph = session.sceneGraph as SceneGraph;
+      const validation = validateSceneGraph(storedGraph);
+      if (validation.valid) {
+        console.log("[Room3D] Using stored scene graph");
+        setSceneGraph(storedGraph);
+        return;
+      }
+      console.warn("[Room3D] Stored scene graph invalid, regenerating");
     }
 
-    const measurements = session.scaledMeasurements as ScaledMeasurements;
-    const styleId = session.selectedStyle as StyleId;
-
-    const graph = buildSceneGraph(measurements, styleId);
-    const validation = validateSceneGraph(graph);
-
-    if (!validation.valid) {
-      console.error("Invalid scene graph:", validation.errors);
-      return null;
+    if (forceRegenerate && !hasRegenerated) {
+      console.log("[Room3D] Force regenerating scene graph");
+      setHasRegenerated(true);
     }
 
-    return graph;
-  }, [session?.scaledMeasurements, session?.selectedStyle]);
+    const measurements = session.scaledMeasurements as ScaledMeasurements | undefined;
+    const style = session.selectedStyle;
+    const makeoverImages = (session.makeoverImages || []) as MakeoverImage[];
+    const keyframes = (session.keyframes || []) as Keyframe[];
+
+    if (!measurements || !style) {
+      setError("Missing measurements or style selection");
+      return;
+    }
+
+    const makeoverImage = makeoverImages[0]?.imageData;
+    const keyframeImage = keyframes[0]?.imageData;
+    const imageToAnalyze = makeoverImage || keyframeImage;
+
+    if (!imageToAnalyze) {
+      setError("No images available for scene analysis");
+      return;
+    }
+
+    setIsGenerating(true);
+    setError(null);
+
+    generateSceneGraph(imageToAnalyze, measurements, style)
+      .then(async (graph) => {
+        if (graph) {
+          const validation = validateSceneGraph(graph);
+          if (validation.valid) {
+            setSceneGraph(graph);
+            if (sessionIdParam) {
+              await setSceneGraphMutation({
+                id: sessionIdParam as Id<"sessions">,
+                sceneGraph: graph,
+              });
+              console.log("[Room3D] Scene graph saved to session");
+            }
+          } else {
+            console.error("[Room3D] Generated scene graph invalid:", validation.errors);
+            setError("Generated scene graph is invalid");
+          }
+        }
+      })
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : "Scene generation failed");
+      })
+      .finally(() => {
+        setIsGenerating(false);
+      });
+  }, [session, isGenerating, sceneGraph, generateSceneGraph, sessionIdParam, setSceneGraphMutation, forceRegenerate, hasRegenerated]);
 
   if (!sessionIdParam) {
     return (
@@ -57,9 +148,48 @@ function Room3DContent(): React.ReactElement {
     );
   }
 
+  if (isGenerating) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center p-4 bg-zinc-900">
+        <div className="text-center">
+          <div className="mb-4 animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500 mx-auto" />
+          <p className="text-white text-lg font-medium mb-2">Analyzing your room...</p>
+          <p className="text-zinc-400 text-sm">
+            AI is identifying furniture from your makeover image
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center p-4 bg-zinc-900">
+        <div className="text-center">
+          <p className="text-red-400 mb-4">{error}</p>
+          <button
+            onClick={() => {
+              setError(null);
+              setSceneGraph(null);
+            }}
+            className="text-blue-400 underline mr-4"
+          >
+            Try again
+          </button>
+          <button
+            onClick={() => router.push(`/makeover?session=${sessionIdParam}`)}
+            className="text-zinc-400 underline"
+          >
+            Go back to makeover
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (!sceneGraph) {
     return (
-      <div className="flex min-h-screen flex-col items-center justify-center p-4">
+      <div className="flex min-h-screen flex-col items-center justify-center p-4 bg-zinc-900">
         <div className="text-center">
           <p className="text-zinc-500 mb-4">
             Unable to generate 3D room. Missing measurements or style selection.
@@ -82,7 +212,7 @@ function Room3DContent(): React.ReactElement {
           <h1 className="text-xl font-bold text-white">3D Room View</h1>
           <p className="text-sm text-zinc-400">
             {sceneGraph.room.width.toFixed(1)}m ×{" "}
-            {sceneGraph.room.depth.toFixed(1)}m • {sceneGraph.style} style
+            {sceneGraph.room.depth.toFixed(1)}m • {sceneGraph.objects.length} items detected
           </p>
         </div>
         <button
