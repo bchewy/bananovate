@@ -604,9 +604,9 @@ export function Room3DViewer({
         style={{ touchAction: "none" }}
       />
       {isLoading && (
-        <div className="absolute inset-0 flex items-center justify-center bg-black/50 z-10">
-          <div className="text-center text-white">
-            <div className="w-8 h-8 border-2 border-white border-t-transparent rounded-full animate-spin mx-auto mb-2" />
+        <div className="absolute top-20 left-1/2 -translate-x-1/2 z-10">
+          <div className="text-center text-zinc-700">
+            <div className="w-8 h-8 border-2 border-zinc-700 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
             <p className="text-sm">{loadingStatus}</p>
           </div>
         </div>
